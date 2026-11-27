@@ -1,5 +1,52 @@
 # Version Development Log
 
+## v1.5.2
+**November 16, 2026**
+
+v1.5.2 is the current source version. It brings governed analysis execution, remote training, and bounded datasets into the main path, adds cluster SQL sources, team A2A messaging, and semantic definition lineage, and completes the public release boundary and desktop packaging work.
+
+### Governed execution
+
+- New `ExecutionContext` tracks request/attempt identity, parent cancellation signals, total deadlines, and confirmed exits. Chat stop, team plans, A2A, and workflow cancellation share the same context; late output from cancelled or timed-out tasks is not published, and cleaning up an old request cannot affect a new turn.
+- New `ToolInvocationPolicy` derives tool authorization from the ToolSpec, activation state, Skill, data source and workspace availability, parent permissions, and server-side confirmation facts. Model ranking or arguments never create permissions; main calls, delegation, and text fallback use the same checks.
+- New semantic context assembly and validation pin the definitions, field bindings, sources, metric contracts, and dependencies used for a turn, returning `ready`, `needs_clarification`, or `incomplete` with specific issues. Unmapped columns, unread relations, and unexecuted quality claims are not marked as verified.
+- New controlled policies and a quality-cost baseline: missing role policies preserve model inheritance; budgets and local supervision cover RSS, wall-clock, and disk limits; trial data requires verifiable usage and a price version, and offline adapters cannot activate policies. Prompt optimization only offers bounded recommendations that callers must adopt explicitly; context is not trimmed by default.
+
+### Remote training
+
+- New supervised `remote_runner` path with a fixed supervisor, socket RPC, worker subprocess, and bounded file access, plus shared Torch MLP/RNN kernels and dataset preparation. Remote deployment uses a single administrator-maintained runtime root.
+- New `RemoteTrainingService` and `/api/training` approval facade: plan, explicit approval, idempotent submit, status, artifact download, and cancel. `RemoteExecutionStore` records authorization and execution ownership, and supervision can resume after a process restart.
+- Transfer and recovery live in `infrastructure/remote_training_*`. This round verifies the local CPU protocol, process, and controlled transport path; live SSH/CUDA environments still require administrator deployment and on-site acceptance.
+
+### Bounded datasets
+
+- New import plans and immutable dataset snapshots: source stat, full-file SHA-256, table mapping, schema policy, limits, and `plan_hash` are fixed before import. Parsing runs on a private copy of the authorized input, and the hash is checked again before publication.
+- CSV/CSV.GZ use a bounded record reader and Arrow conversion with a fixed schema; Parquet is read by row group with native DECIMAL, nullability, and time precision preserved; XLSX parsing is monitored for RSS, CPU, and deadline. Row, column, decompressed-byte, and bad-row counts are bounded; field or type drift fails by default.
+- New `DatasetDataSource`, dataset catalog, and snapshot manifest; import plans and dataset activation are owner-scoped, and analysis tools read only activated immutable datasets.
+
+### Cluster SQL
+
+- New cluster connection and query stores plus Trino, HiveServer2, and Spark Thrift Server adapters. Connection configuration is owner-scoped, credentials stay in the OS vault, and queries can be cancelled and snapshotted.
+- Controlled acceptance passes; live Trino, HiveServer2, and Spark Thrift Server acceptance still depends on an environment where those services are available.
+
+### Teams and semantic knowledge
+
+- Team tools can construct and call bounded subagents in ordinary conversations. New A2A 1.0 JSON-RPC transport adds an agent card plus send, get, and cancel endpoints, using the same execution context, cancellation, and authorization rules.
+- The knowledge base adds ontology storage, parsing, and semantic projection, along with definition history: definitions are separated by business namespace, the server computes content hashes and immutable revisions, superseded definitions remain readable by revision, and source deletion reports its impact first.
+
+### Release and packaging
+
+- New `scripts/update-frontend-version.ps1` updates `package.json`, `api/system.py`, template footers, and static asset `v=` query strings in one pass; it validates match counts before writing, rolls back on failure, and edits source only without building or committing.
+- A public release boundary check and `pre-push` hook keep `docs/`, `tests/`, and local-only scripts out of the public repository; build and PR workflows now run the public boundary and tool-contract checks.
+- Desktop bundles exclude PyArrow test fixtures; the English README uses its own Infistar banner.
+
+## v1.5.1
+**November 11, 2026**
+
+- **Standalone desktop defaults to local mode**: the desktop client enters cloud authentication only when `BAA_CLOUD_AUTH_URL` is explicitly configured. Regular desktop installs and `python app.py` run locally without login or cloud quota.
+- **Authentication boundary**: `/login` returns 403 in local mode, and the desktop page lifecycle is enabled only for non-cloud desktop mode; hosted authentication is unchanged.
+- **Sponsorship**: Mozhenzhen links updated.
+
 ## v1.5.0
 **November 9, 2026**
 
@@ -36,6 +83,24 @@ Adds the Infistar provider; removes the built-in AtlasCloud and claude configura
 - Optional dependencies and build configuration reorganized; batch dependency upgrades (openai 3.x, plotly 7, vite 8, gunicorn 26, paramiko 5, eslint 10, among others); CI Actions upgraded with monthly grouped updates; the desktop release pipeline tolerates the locally maintained docs/tests directories and skips those checks when absent.
 - Documentation and local test directories are maintained locally only and are no longer part of the public repository; frontend bundles are rebuilt by the release pipeline.
 
+## v1.4.0
+**September 17, 2026**
+
+- **Feishu bot inbound gating**: Webhook and long-connection transports accept only the configured transport. The long connection records a credential fingerprint; after a configuration change the old listener stays inert and reports `restart_required`, and settings prompt for an app restart.
+- **Delivery and status**: outbound messages require both the session link and the application-level send switch. Status adds `inbound_status` and `inbound_error`, with settings distinguishing connected, starting, paused, restart required, Webhook, disabled, not configured, unavailable, and failed.
+- **Community repository boundary**: a boundary check script and CI workflow block secrets, deployment-instance metadata, and runtime data from entering the repository.
+- **Repository hygiene**: removes `secret_key` and `business_canvas` SQLite runtime state, updates ignore rules, and sets GitHub Actions artifact retention to 7 days.
+- **Dependency security**: upgrades js-yaml, hono, qs, and fast-uri to address Dependabot alerts; the Atlas Cloud sponsor slot is replaced by Fluxion AI.
+- **Note**: private-edition feature sync is recorded under v1.5.0; this release covers the Feishu bot, repository boundary, and maintenance work.
+
+## v1.3.1
+**August 30, 2026**
+
+- **Public repository entry points**: README and README_EN add the official website link and badge.
+- **Internal documents**: removes the AI team workflow plan, the WF0 decision record, and the local DuckDB concurrency import plan from the public repository.
+- **Sponsorship**: one sponsor removed; APIMart added with a resized banner.
+- No runtime code changes in this release.
+
 ## v1.3.0 LTS
 **August 21, 2026**
 
@@ -71,6 +136,13 @@ The system also consolidates redundant or stale memories on a schedule and prote
 - Wide chat layouts make better use of the available window width.
 - SQL Server guidance now covers drivers, timeouts, error boundaries, and large-table usage.
 - Workflow runtime visibility for model usage, tool calls, duration, and cost has been further organized for future auditability.
+
+## v1.2.1
+**August 4, 2026**
+
+- **SQL Server support**: adds `mssql+pyodbc` connections with a fixed 10-second connect timeout, plus classified guidance for a missing driver, a missing ODBC driver, and an unreachable instance or port.
+- **Packaging and dependencies**: `requirements.txt` adds `pyodbc>=5.0.0`; PyInstaller hidden imports and the frozen smoke check include `pyodbc` and `sqlalchemy.dialects.mssql.pyodbc`; the macOS build installs unixODBC and verifies that `pyodbc` imports.
+- **Dependency security**: updates the AtlasCloud MCP lockfile to address dependency alerts.
 
 ## v1.2.0 LTS
 **July 17, 2026**

@@ -520,12 +520,19 @@ Model
 
 ## 📝 更新日志
 
-> **当前源码版本 `v1.4.0`** · 2026 年 10 月 16 日 · 安装包发布情况请查看 [Releases](https://github.com/Zafer-Liu/Data-Analysis-Agent/releases/latest)。
+> **当前源码版本 `v1.5.2`** · 2026 年 11 月 16 日 · 安装包发布情况请查看 [Releases](https://github.com/Zafer-Liu/Data-Analysis-Agent/releases/latest)。
+
+v1.5.2 将受控分析执行、远程训练与有界数据集接入主链路，新增集群 SQL 数据源、团队 A2A 通讯和语义定义追溯；分析执行、工具授权、取消与证据校验共用同一套边界。前端新增版本更新脚本，公开发布边界与桌面打包同步收口。
+
+v1.5.1 起，桌面独立包默认以本地模式运行，仅在显式设置 `BAA_CLOUD_AUTH_URL` 时启用云认证。v1.5.0 新增成本事件台账、Workflow Token 上限、Infistar 模型服务与按对话上下文延迟发现的工具体系；内置工具注册表扩展至 73 个。
+
+直接运行 `python app.py` 和默认桌面版均无需云登录，使用自己的模型配置。托管服务仍保留账户认证。
+
+### v1.4.0 更新记录
 
 本次将私有版现有功能同步至公版：包括只读运营后台、桌面云账号与模型网关、邀请与额度流水、浏览器和网页表格采集、网页版本地数据保存、PyTorch GRU/LSTM、图表主题与 PNG 导出、SQL 内存副本及数字溯源、画布保存重试、Skills 标签和 SSE 稳定性改进。
 
-直接运行 `python app.py` 和默认桌面版均无需云登录，使用自己的模型配置。托管服务仍保留账户认证；桌面云认证仅在显式设置 `BAA_CLOUD_AUTH_URL` 时启用。
-### 本地模型与服务（源码新增）
+#### 本地模型与服务（源码新增）
 
 在设置 → 本地服务中，统一管理多个 HTTP / Docker 连接。自定义 HTTP 支持健康检查与手动 JSON 请求；OpenAI 兼容服务可发现模型并加入 LLM 列表；TimesFM 作为预测适配器，支持 `run_analysis`、回测、结果表及图表导出。连接、配置与能力边界见 [本地服务说明](deploy/local-services/README.md)。默认不下载模型、不安装模型依赖、不拉取镜像。
 
