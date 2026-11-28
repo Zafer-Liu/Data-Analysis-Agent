@@ -1,6 +1,6 @@
 # Optional runner environment; administrator installs explicitly.
 # Select the CUDA/CPU Torch wheel index before installing this file.
-torch==2.9.1
+torch==2.13.0
 numpy==2.5.2
 pandas==3.0.5
 pyarrow==24.0.0
