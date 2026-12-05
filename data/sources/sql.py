@@ -415,9 +415,8 @@ class SQLDataSource(DataSource):
         session gets its own _new_conn() so there is no cross-session leakage.
 
         Note: queries on a SQLDataSource always run on the request thread —
-        they never go through the background Job path.  _query_data_job_connection_info()
-        requires _db_path + _db_lock (file-backed DuckDB only); a remote engine
-        can't be cheaply probed for row estimates, so large read queries may
+        they never go through the Workspace-only background query path. A remote
+        engine can't be cheaply probed for row estimates, so large reads may
         block without a progress UI.
         """
         # Identify which known tables this SQL references

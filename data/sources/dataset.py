@@ -10,10 +10,11 @@ import threading
 import time
 from pathlib import Path
 
-import duckdb
 import pandas as pd
 
+from ._utils import _new_conn
 from .base import DataSource
+from infrastructure.duckdb_policy import check_duckdb_table_access
 from data.dataset_snapshot import SnapshotWriter, canonical_hash, check_cancel
 from data.import_schema import ImportFailure, arrow_type, schema_fields
 
@@ -65,12 +66,12 @@ def validate_snapshot_query(sql, tables):
     if len(statements) != 1 or not isinstance(statements[0], exp.Query):
         raise ImportFailure("read_only", "Snapshot queries must contain one SELECT/CTE/set query")
     tree = statements[0]
-    banned = {"Insert", "Update", "Delete", "Create", "Drop", "Alter", "Command", "Copy", "Attach", "Detach", "Pragma", "Set", "Into",
-              "ReadCSV", "ReadParquet", "ReadJSON", "LoadData", "Install", "Export", "Import", "Execute", "Use", "Transaction", "Commit"}
-    for node in tree.walk():
-        if type(node).__name__ in banned:
-            raise ImportFailure("unsafe_sql", f"Disallowed SQL node: {type(node).__name__}")
-        if isinstance(node, exp.Anonymous) and node.name.casefold() not in _SAFE_ANONYMOUS:
+    try:
+        check_duckdb_table_access(tree, exp, read_only=True)
+    except ValueError as exc:
+        raise ImportFailure("unsafe_sql", str(exc)) from exc
+    for node in tree.find_all(exp.Anonymous):
+        if node.name.casefold() not in _SAFE_ANONYMOUS:
             raise ImportFailure("unsafe_sql", f"Function is not in the snapshot read-only allowlist: {node.name}")
     known = {str(name).casefold() for name in tables}
     ctes = {cte.alias_or_name.casefold() for cte in tree.find_all(exp.CTE)}
@@ -231,13 +232,14 @@ class DatasetDataSource(DataSource):
             self._tables = [{"name": name_key, **value} for name_key, value in self._tables.items()]
         self._lock, self._closed = threading.RLock(), False
         self._temp = tempfile.TemporaryDirectory(prefix="baa-dataset-query-")
-        self._conn = duckdb.connect(":memory:")
+        self._conn = _new_conn(trusted_snapshot_paths=(
+            self.handle.root / entry["relative_path"] for entry in self.manifest["files"]
+            if entry["format"] == "parquet"
+        ))
         self._conn.execute(f"SET threads={self.budget.threads}")
         self._conn.execute(f"SET memory_limit='{self.budget.duckdb_memory_bytes}B'")
         self._conn.execute("SET temp_directory = ?", [self._temp.name])
         self._conn.execute(f"SET max_temp_directory_size='{self.budget.temp_bytes}B'")
-        self._conn.execute("SET autoinstall_known_extensions=false")
-        self._conn.execute("SET autoload_known_extensions=false")
         self.last_scan = {}
         self._last_error_code = ""
         self._install_views(self.manifest["files"])

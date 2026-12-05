@@ -12,11 +12,10 @@ import threading
 import time
 from pathlib import Path
 
-import duckdb
 import pandas as pd
 
 from .base import DataSource
-from ._utils import _clean_identifier, _list_tables, _table_schema_str, _preview_table_dict, _query, is_write_sql
+from ._utils import _clean_identifier, _list_tables, _new_conn, _table_schema_str, _preview_table_dict, _query, is_write_sql
 from .dataset import quote_identifier, snapshot_scan_sql, validate_snapshot_query, validate_snapshot_precision, query_batch_rows
 from data.dataset_manifest import DatasetHandle, validate_manifest
 from data.import_schema import ImportFailure
@@ -208,7 +207,7 @@ class WorkspacePersistentSource(DataSource):
                 with ExitStack() as pins:
                     return detach_tables(conn, pins)
             tables = self._owner.call(detach, transaction=True)
-            shadow = duckdb.connect(':memory:')
+            shadow = _new_conn()
             try:
                 for name, table in tables:
                     shadow.register('_typed_copy', table)
@@ -323,6 +322,8 @@ class WorkspacePersistentSource(DataSource):
         from data.dataset_manifest import PinnedSnapshot
         from infrastructure.resource_budget import BudgetSpec, BudgetExceeded, ResourceCoordinator
         limits = BudgetSpec.from_dict(budget)
+        # The owner connection reads trusted manifest views. Never run user SQL
+        # there without binding it to the registered tables first.
         tree = validate_snapshot_query(sql, self.list_tables())
         with self._shadow_lock:
             if self._shadow_conn is not None:

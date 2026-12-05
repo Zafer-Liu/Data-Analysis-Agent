@@ -48,16 +48,12 @@ class ToolInvocationPolicy:
 def _read_only_query(name: str, args: Mapping) -> None:
     if name != "query_data":
         return
+    from infrastructure.duckdb_policy import validate_read_only_duckdb_query
+
     try:
-        import sqlglot
-        from sqlglot import expressions as exp
-        statements = sqlglot.parse(str(args.get("sql") or ""), dialect="duckdb", error_level=sqlglot.ErrorLevel.RAISE)
-        if (len(statements) != 1 or not isinstance(statements[0], exp.Query)
-                or any(isinstance(node, (exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Merge, exp.Into))
-                       for node in statements[0].walk())):
-            raise ValueError("read-only policy requires one SELECT query")
+        validate_read_only_duckdb_query(str(args.get("sql") or ""))
     except Exception as exc:
-        raise ToolAuthorizationError(name, "read_only", "only a single read-only query is authorized") from exc
+        raise ToolAuthorizationError(name, "read_only", "only a single read-only query on registered data is authorized") from exc
 
 
 def authorize_tool_invocation(

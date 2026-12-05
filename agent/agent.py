@@ -608,7 +608,7 @@ def _sql_validation_event(name: str, args: Dict[str, Any], allowed_roots, worksp
     if not sql:
         return None
     roots = list(workspace_auth.allowed_roots) if workspace_auth is not None else allowed_roots
-    result = _validate_sql_structured(sql, allowed_roots=roots, dialect=dialect, strict=dialect != "duckdb")
+    result = _validate_sql_structured(sql, allowed_roots=roots, dialect=dialect, strict=True)
     return {
         "status": result.status,
         "message": result.message,
@@ -1838,16 +1838,12 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             if name == "get_table_detail":
                 return self._tool_get_table_detail(args.get("table_name", ""))
             if name == "query_data":
-                # The main Agent allows memory-table writes; delegated analysts
-                # need a stricter boundary than a prompt saying "read-only".
-                import sqlglot
-                from sqlglot import expressions as exp
                 sql = str(args.get("sql") or "")
-                statements = sqlglot.parse(sql, dialect="duckdb", error_level=sqlglot.ErrorLevel.RAISE)
-                if (len(statements) != 1 or not isinstance(statements[0], exp.Query)
-                        or any(isinstance(node, (exp.Insert, exp.Update, exp.Delete, exp.Create, exp.Drop, exp.Merge))
-                               for node in statements[0].walk())):
-                    raise ValueError("Delegated query_data accepts read-only SELECT queries only")
+                # A grant for clean_data never permits writes through query_data.
+                # Read-only delegates were already checked by tool authorization.
+                if allow_write_tools:
+                    from infrastructure.duckdb_policy import validate_read_only_duckdb_query
+                    validate_read_only_duckdb_query(sql)
                 return self._tool_query_data(sql)
             if name == "query_knowledge":
                 if not self._knowledge_allowed_this_turn:

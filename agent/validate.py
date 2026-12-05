@@ -41,10 +41,10 @@ A6 relaxation (writes allowed, memory-only):
     COPY TO / SET / BEGIN-COMMIT / CREATE-DROP of FUNCTION, MACRO, INDEX,
     SCHEMA, SEQUENCE, TYPE.
 
-DuckDB connection-level lockdown (second layer, in _utils.py, post-A4):
-  SET enable_external_access = false  # 仍禁网络（HTTP/S3 扩展）
-  # A4 起：不再 SET disabled_filesystems='LocalFileSystem' —— 改由本模块的
-  # AST 路径白名单做精细控制，工作目录内文件可直读。
+Current DuckDB policy: tool SQL operates on registered data, not file paths.
+Import files through the workspace or upload pipeline before querying. Query
+connections disable external access; snapshot connections allow only the exact
+files declared by their validated manifests.
 """
 import logging
 import os
@@ -348,7 +348,7 @@ def _check_single_path(path_str: str, norm_roots: List[Path]) -> Optional[str]:
     return None
 
 
-def _validate_sql_ast_body(sqlglot_module, statements, exp, allowed_roots: List[Path]) -> Optional[str]:
+def _validate_sql_ast_body(statements, exp, allowed_roots: List[Path], *, dialect: str) -> Optional[str]:
     """Run AST-level checks on already-parsed sqlglot statements.
 
     Returns an error string if the SQL is disallowed, else None. Split out of
@@ -419,12 +419,16 @@ def _validate_sql_ast_body(sqlglot_module, statements, exp, allowed_roots: List[
         if isinstance(node, exp.Copy):
             return "禁止 COPY 操作：不允许将数据写入文件。"
 
-    # ── File-read path whitelist (A4) ──────────────────────────────────────────
-    err = _validate_file_read_paths(stmt, allowed_roots)
-    if err:
-        return err
+    if dialect == "duckdb":
+        from infrastructure.duckdb_policy import check_duckdb_table_access
+        try:
+            check_duckdb_table_access(stmt, exp)
+        except ValueError as exc:
+            return str(exc)
+    else:
+        return _validate_file_read_paths(stmt, allowed_roots)
 
-    return None  # all good
+    return None
 
 
 def _validate_sql_ast(sql: str, allowed_roots: Optional[List[Path]] = None) -> Optional[str]:
@@ -453,8 +457,8 @@ def validate_sql_structured(
 
     Args:
         sql: SQL string to validate.
-        allowed_roots: List of Path roots for file-read whitelist. If None,
-            defaults to [uploads/, Information/] (see ``_default_allowed_roots``).
+        allowed_roots: Path roots for legacy non-DuckDB path validation. DuckDB
+            tool SQL cannot scan files directly, regardless of the roots.
     """
     try:
         import sqlglot
@@ -499,11 +503,10 @@ def validate_sql_structured(
             code=SQLG_PARSE_FAILED,
         )
 
-    # 默认根目录：即使未挂载 workspace，也允许读 uploads/Information
-    if allowed_roots is None:
+    if dialect != "duckdb" and allowed_roots is None:
         allowed_roots = _default_allowed_roots()
 
-    err = _validate_sql_ast_body(sqlglot, statements, exp, allowed_roots)
+    err = _validate_sql_ast_body(statements, exp, allowed_roots or [], dialect=dialect)
     if err:
         return SqlValidationResult("failed", err, used_heuristic=False)
     return SqlValidationResult("passed", "", used_heuristic=False)
@@ -593,8 +596,8 @@ def validate_tool_args(
     """Return an error string if args are obviously invalid, else None.
 
     Policy:
-      - SQL_TOOLS: `sql` is required; AST-level validation (SELECT/WITH only,
-        no banned functions, no multi-statement, file-read path whitelist)
+      - SQL_TOOLS: `sql` is required and must pass strict AST validation;
+        DuckDB SQL must use registered data rather than direct file scans.
       - run_analysis: analysis_name + target_column required
       - propose_ppt_outline / generate_ppt: `slides` (if present) must be a list
       - propose_dashboard_outline / generate_dashboard: `widgets` (if present) must be a list
@@ -604,11 +607,8 @@ def validate_tool_args(
         args: tool arguments dict.
         allowed_roots: legacy optional list of roots for callers without a
             Workspace identity.
-        workspace_authorization: immutable, workspace_id-bound path capability.
-            When present it is the only source of SQL file-read roots.
-            If None, defaults to [uploads/, Information/]. Pass the workspace's
-            allowed roots (workdir + uploads + Information + artifacts + cache)
-            to enable read_csv('file.xlsx') from the mounted workdir.
+        workspace_authorization: immutable workspace path capability for
+            legacy non-DuckDB validation. DuckDB queries require imported tables.
     """
     if workspace_authorization is not None:
         allowed_roots = list(workspace_authorization.allowed_roots)
@@ -616,7 +616,7 @@ def validate_tool_args(
         sql = (args.get("sql") or "").strip()
         if not sql:
             return f"'{name}' requires a non-empty 'sql' argument."
-        validation = validate_sql_structured(sql, allowed_roots=allowed_roots, dialect=sql_dialect, strict=sql_dialect != "duckdb")
+        validation = validate_sql_structured(sql, allowed_roots=allowed_roots, dialect=sql_dialect, strict=True)
         if validation.status == "failed":
             return f"'{name}' SQL validation failed: {validation.message}"
 

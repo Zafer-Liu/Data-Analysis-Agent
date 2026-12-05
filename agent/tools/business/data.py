@@ -4,7 +4,6 @@ import logging
 import json
 import re
 import sqlite3
-from contextlib import nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 from pathlib import Path
@@ -773,66 +772,17 @@ class DataToolsMixin:
             return f"SQL Error: {error}", refs
         return src.format_result(df), refs
 
-    def _query_data_job_connection_info(self, src):
-        """Return (db_path, lock) for sources that are safe to query from a worker."""
-        db_path = getattr(src, "_db_path", None)
-        if not db_path or not hasattr(src, "_db_lock"):
-            return None, None
-        try:
-            db_path = Path(db_path)
-        except TypeError:
-            return None, None
-        if not db_path.exists():
-            return None, None
-        return db_path, getattr(src, "_db_lock", None)
-
-    def _estimate_query_rows_for_job(self, db_path: Path, sql: str, lock=None) -> int | None:
-        """Estimate result size using a fresh DuckDB connection."""
-        import duckdb
-
-        query = (sql or "").strip().rstrip(";")
+    def _estimate_query_rows_for_job(self, src, sql: str) -> int | None:
+        """Probe the same guarded source used by the query worker."""
+        query = sql.strip().rstrip(";")
         if not query:
             return None
-        guard = lock or nullcontext()
         try:
-            with guard:
-                conn = duckdb.connect(str(db_path))
-                try:
-                    row = conn.execute(
-                        f"SELECT COUNT(*) FROM ({query}) AS _baa_query_count"
-                    ).fetchone()
-                    return int(row[0]) if row else None
-                finally:
-                    conn.close()
+            frame, error = src.execute_query(f"SELECT COUNT(*) FROM ({query}\n) AS _baa_query_count")
+            return int(frame.iat[0, 0]) if not error and not frame.empty else None
         except Exception as exc:
             log.info("[tools] query_data row estimate skipped: %s", exc)
             return None
-
-    def _execute_query_in_fresh_db(self, db_path: Path, sql: str, lock=None):
-        import duckdb
-        import pandas as pd
-
-        # A6 guard: a job's fresh connection writes straight to the file DB,
-        # bypassing the in-memory shadow — refuse writes here so the shadow
-        # path (request thread) stays the only write route.
-        from data.sources._utils import is_write_sql
-        if is_write_sql(sql):
-            return pd.DataFrame(), "写操作不支持在后台 job 中执行（内存缓存路径）。"
-
-        conn = None
-        try:
-            guard = lock or nullcontext()
-            with guard:
-                conn = duckdb.connect(str(db_path))
-                return conn.execute(sql).df(), ""
-        except Exception as exc:
-            return pd.DataFrame(), str(exc)
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
 
     def _tool_query_data_with_jobs(self, sql: str):
         sql_preview = sql.replace("\n", " ")[:120]
@@ -844,32 +794,28 @@ class DataToolsMixin:
             log.warning("[tools] query_data  no data source  sql=%.80r", sql_preview)
             return "No data source. Please connect a database or upload an Excel file first.", []
 
-        # A6: write SQL must go through the source's shadow path on the
-        # request thread — never a background job's direct file connection.
+        # Keep writes on the request thread. Only the locked Workspace source
+        # opts into background reads; its owner handles validation and snapshots.
         from data.sources._utils import is_write_sql
-        if is_write_sql(rewritten_sql):
+        if self._job_runner is None or getattr(src, "_db_lock", None) is None or is_write_sql(rewritten_sql):
             return self._tool_query_data_with_refs(sql)
 
-        db_path, db_lock = self._query_data_job_connection_info(src)
-        can_job = self._job_runner is not None and db_path is not None
-        estimated_rows = (
-            self._estimate_query_rows_for_job(db_path, rewritten_sql, db_lock)
-            if can_job else None
-        )
-        if not can_job or estimated_rows is None or estimated_rows < _QUERY_JOB_ROW_THRESHOLD:
+        from infrastructure.duckdb_policy import validate_read_only_duckdb_query
+        try:
+            validate_read_only_duckdb_query(rewritten_sql)
+        except (ValueError, TypeError) as exc:
+            return f"SQL Error: {exc}", []
+        estimated_rows = self._estimate_query_rows_for_job(src, rewritten_sql)
+        if estimated_rows is None or estimated_rows < _QUERY_JOB_ROW_THRESHOLD:
             return self._tool_query_data_with_refs(sql)
 
         result_holder = {}
-        sql_snapshot = str(rewritten_sql or "")
-        db_path_snapshot = Path(db_path)
 
         def _worker(ctx):
             ctx.set_progress(10, "正在准备查询")
             ctx.check_canceled()
             ctx.set_progress(45, "正在执行 SQL 查询")
-            df, error = self._execute_query_in_fresh_db(
-                db_path_snapshot, sql_snapshot, db_lock
-            )
+            df, error = src.execute_query(rewritten_sql)
             ctx.check_canceled()
             if error:
                 result_holder["error"] = error

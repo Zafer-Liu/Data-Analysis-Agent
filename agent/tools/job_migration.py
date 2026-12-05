@@ -130,7 +130,7 @@ TOOL_JOB_MIGRATION_PLAN: dict[str, ToolJobMigration] = {
         "workspace_query_rows_gte_100000",
         "before execution and before result materialization",
         "large result is already persisted by tool result budget",
-        "jobs only persistent Workspace DuckDB queries using a fresh DuckDB connection under _db_lock; other connectors remain synchronous",
+        "jobs only locked Workspace reads; probe and worker reuse the source's guarded execution path",
     ),
     "run_analysis": ToolJobMigration(
         "job_ready",
@@ -341,7 +341,7 @@ D3_JOB_REGRESSION_MATRIX: dict[str, ToolJobRegression] = {
         "persistent Workspace DuckDB result estimates below 100k rows stay sync; >=100k rows enter JobRunner",
         "cancel after job submission returns query canceled and does not reuse partial result",
         "revert query_data registry threshold and _tool_query_data_with_jobs routing",
-        "only routed Workspace _db_path is opened under _db_lock; shared/remote connectors stay sync",
+        "probe and worker query the routed Workspace source through its owner; other connectors stay sync",
     ),
     "run_analysis": ToolJobRegression(
         ("Test.test_time_series_jobs",),

@@ -22,10 +22,12 @@
 import logging
 import threading
 import tempfile
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
+from infrastructure.duckdb_policy import check_duckdb_table_access
 from .sources._utils import (
     _new_conn,
     _table_schema_str,
@@ -51,9 +53,19 @@ class MergedDataSource(DataSource):
         if len(sources) < 2:
             raise ValueError("MergedDataSource 至少需要 2 个数据源")
 
+        from .dataset_manifest import validate_manifest
+
         self.name = "merged"
         self._sources = sources
-        self._conn = _new_conn()
+        snapshot_paths = set()
+        for source in sources:
+            handle = getattr(source, "handle", None)
+            if handle is not None:
+                root = Path(handle.root).resolve(strict=True)
+                manifest = validate_manifest(handle.manifest, root=root, verify_files=False)
+                snapshot_paths.update(root / entry["relative_path"] for entry in manifest["files"]
+                                      if entry["format"] == "parquet")
+        self._conn = _new_conn(trusted_snapshot_paths=snapshot_paths)
         self._lock = threading.RLock()
         self._registered: set[str] = set()
         self._conn.execute("SET memory_limit='512MiB'")
@@ -90,11 +102,12 @@ class MergedDataSource(DataSource):
     def _prepare_query(self, sql: str) -> None:
         import sqlglot
         from sqlglot import expressions as exp
-        from pathlib import Path
 
-        parsed = sqlglot.parse_one(sql, dialect="duckdb", error_level=sqlglot.ErrorLevel.RAISE)
-        if parsed is None:
-            raise ValueError("SQL is required")
+        statements = sqlglot.parse(sql, read="duckdb", error_level=sqlglot.ErrorLevel.RAISE)
+        if len(statements) != 1 or statements[0] is None:
+            raise ValueError("Expected a single SQL statement")
+        parsed = statements[0]
+        check_duckdb_table_access(parsed, exp)
         for table in parsed.find_all(exp.Table):
             name = table.name
             if name not in self._prefix_map or name in self._registered:

@@ -400,7 +400,7 @@ class ExcelDataSource(DataSource):
         obj.name = filename
         obj.file_path = file_path
         obj._db_path = Path(db_path)
-        obj._conn = duckdb.connect(str(obj._db_path))
+        obj._conn = _new_conn(obj._db_path)
         obj._shadow_conn = None
         obj._tables = _list_tables(obj._conn)
         if not obj._tables:
