@@ -241,18 +241,6 @@ class LLMConfigManager:
             "prompt_cache_mode": "openai",
             "prompt_cache_retention": "in_memory",
         },
-        "infistar": {
-            # 赞助商 Infistar 无限星河：OpenAI 兼容多模型中转（Claude/GPT/Gemini/DeepSeek）
-            "base_url": "https://infistar.cc/v1",
-            "model": "deepseek-chat",
-            "env_var": "INFISTAR_API_KEY",
-            "is_custom": False,
-            "context_window": DEFAULT_CONTEXT_WINDOW,
-            "max_output_tokens": DEFAULT_MAX_OUTPUT_TOKENS,
-            "supports_prompt_cache": False,
-            "prompt_cache_mode": "none",
-            "prompt_cache_retention": "in_memory",
-        },
         "minimax": {
             "base_url": "https://api.minimaxi.com/v1",
             "model": "MiniMax-M3",
@@ -808,7 +796,7 @@ class LLMConfigManager:
 
     def get_default_provider(self) -> Optional[str]:
         priority = [spec["id"] for spec in HOSTED_MODEL_SPECS] + [
-            "deepseek", "minimax", "openai", "ollama", "infistar",
+            "deepseek", "minimax", "openai", "ollama",
         ]
         for provider in priority:
             if provider in self.configs and self.configs[provider].enabled:
@@ -1000,7 +988,7 @@ def get_llm_client_with_fallback(preferred_provider: Optional[str] = None):
     if preferred_provider:
         candidates.append(preferred_provider)
 
-    priority = ["deepseek", "openai", "ollama", "infistar"]
+    priority = ["deepseek", "openai", "ollama"]
     for p in priority:
         if p not in candidates and p in manager.configs and manager.configs[p].enabled:
             candidates.append(p)
