@@ -424,15 +424,58 @@
   function buildErrorHTML(msg) {
     return `<div class="widget-error"><div class="widget-error-icon">⚠️</div><div class="widget-error-msg">${esc(msg)}</div></div>`;
   }
-  function buildIframeHTML(chartId) {
-    return `<iframe class="widget-iframe" src="/api/chart/${esc(chartId)}" loading="lazy" title="${esc(T.chart_iframe_title)}" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe>`;
+  function fitWidgetChart(iframe) {
+    const doc = iframe.contentDocument;
+    if (!doc?.body) return;
+
+    // Saved chart documents hide overflow. Keep fixed-size and multi-plot
+    // charts reachable by scrolling when a tile is smaller than their content.
+    doc.documentElement.style.setProperty("overflow", "auto", "important");
+    doc.body.style.setProperty("overflow", "visible", "important");
+
+    const plots = doc.querySelectorAll(".plotly-graph-div");
+    if (plots.length !== 1) return;
+    const plot = plots[0];
+    const wrap = plot.closest(".chart-wrap");
+    const container = plot.parentElement;
+    // Plotly can store an explicit size on the container around the graph div.
+    if (!wrap || container.style.width !== "100%" || container.style.height !== "100%" ||
+        plot.style.width !== "100%" || plot.style.height !== "100%") return;
+
+    // The tile supplies its own heading. Give the responsive plot the frame
+    // height, while preserving a readable minimum in very short tiles.
+    wrap.classList.add("dashboard-chart-fit");
+    const style = doc.createElement("style");
+    style.textContent = `
+      .dashboard-chart-fit { margin: 0 !important; padding: 0; }
+      .dashboard-chart-fit > h1, .dashboard-chart-fit > .subtitle { display: none; }
+      .dashboard-chart-fit .plotly-graph-div { height: 100vh !important; min-height: 240px !important; }
+    `;
+    doc.head.appendChild(style);
+    const plotly = iframe.contentWindow?.Plotly;
+    if (plotly?.Plots?.resize && plot.classList.contains("js-plotly-plot")) {
+      plotly.Plots.resize(plot).catch(() => {});
+    }
   }
+
+  function renderWidgetChart(body, chartId) {
+    const iframe = document.createElement("iframe");
+    iframe.className = "widget-iframe";
+    iframe.loading = "lazy";
+    iframe.title = T.chart_iframe_title;
+    iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
+    iframe.referrerPolicy = "no-referrer";
+    iframe.addEventListener("load", () => fitWidgetChart(iframe));
+    iframe.src = `/api/chart/${encodeURIComponent(chartId)}`;
+    body.replaceChildren(iframe);
+  }
+
   function loadWidgetChart(w) {
     const body = $(`wb-${w.id}`);
     if (!body) return;
     if (w.error) { body.innerHTML = buildErrorHTML(w.error); return; }
     if (!w.chart_id) { body.innerHTML = buildErrorHTML(T.chart_not_ready); return; }
-    body.innerHTML = buildIframeHTML(w.chart_id);
+    renderWidgetChart(body, w.chart_id);
   }
   function showEmptyState(msg) {
     const el = $("empty-state");
@@ -515,7 +558,7 @@
         showToast(T.refreshed_ok(w.title), "ok");
       } else if (data.chart_id) {
         w.chart_id = data.chart_id; w.error = null;
-        if (body) body.innerHTML = buildIframeHTML(data.chart_id);
+        if (body) renderWidgetChart(body, data.chart_id);
         // Update expand button data-cid
         const expBtn = document.querySelector(`[data-action="expandWidget"][data-wid="${CSS.escape(widgetId)}"]`);
         if (expBtn) { expBtn.dataset.cid = data.chart_id; expBtn.disabled = false; }
@@ -612,7 +655,7 @@
         if (!res) continue;
         if (res.error) { body.innerHTML = buildErrorHTML(res.error); }
         else if (res.chart_id) {
-          body.innerHTML = buildIframeHTML(res.chart_id);
+          renderWidgetChart(body, res.chart_id);
           w.chart_id = res.chart_id;
           const expBtn = document.querySelector(`[data-action="expandWidget"][data-wid="${CSS.escape(w.id)}"]`);
           if (expBtn) { expBtn.dataset.cid = res.chart_id; expBtn.disabled = false; }
