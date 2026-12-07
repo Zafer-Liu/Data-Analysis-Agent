@@ -1,0 +1,86 @@
+{
+  "branches": ["main"],
+  "tagFormat": "v${version}",
+  "plugins": [
+    [
+      "@semantic-release/commit-analyzer",
+      {
+        "preset": "conventionalcommits",
+        "releaseRules": [
+          { "type": "feat", "release": "minor" },
+          { "type": "fix", "release": "patch" },
+          { "type": "perf", "release": "patch" },
+          { "type": "revert", "release": "patch" },
+          { "type": "refactor", "release": false },
+          { "type": "docs", "release": false },
+          { "type": "style", "release": false },
+          { "type": "test", "release": false },
+          { "type": "build", "release": false },
+          { "type": "ci", "release": false },
+          { "type": "chore", "release": false }
+        ]
+      }
+    ],
+    [
+      "@semantic-release/release-notes-generator",
+      {
+        "preset": "conventionalcommits",
+        "presetConfig": {
+          "types": [
+            { "type": "feat", "section": "Features" },
+            { "type": "fix", "section": "Bug Fixes" },
+            { "type": "perf", "section": "Performance Improvements" },
+            { "type": "revert", "section": "Reverts" },
+            { "type": "refactor", "section": "Refactoring", "hidden": true },
+            { "type": "docs", "section": "Documentation", "hidden": true },
+            { "type": "style", "section": "Styles", "hidden": true },
+            { "type": "test", "section": "Tests", "hidden": true },
+            { "type": "build", "section": "Build System", "hidden": true },
+            { "type": "ci", "section": "CI", "hidden": true },
+            { "type": "chore", "section": "Chores", "hidden": true }
+          ]
+        }
+      }
+    ],
+    [
+      "@semantic-release/changelog",
+      {
+        "changelogFile": "CHANGELOG.md",
+        "changelogTitle": "# Changelog\n\nAll notable changes to Business Analytics Agent are documented in this file."
+      }
+    ],
+    [
+      "@semantic-release/exec",
+      {
+        "verifyReleaseCmd": "node -e \"const fs=require('node:fs');if(process.env.SR_DRY_RUN_OUTPUT){fs.appendFileSync(process.env.SR_DRY_RUN_OUTPUT,'should_release=true\\nnext_version=${nextRelease.version}\\nnext_tag=${nextRelease.gitTag}\\n');}\"",
+        "prepareCmd": "pwsh -NoLogo -NoProfile -File scripts/update-frontend-version.ps1 -Version ${nextRelease.version}",
+        "successCmd": "node -e \"const fs=require('node:fs');if(process.env.SR_RELEASE_OUTPUT){fs.appendFileSync(process.env.SR_RELEASE_OUTPUT,'release_published=true\\nrelease_version=${nextRelease.version}\\nrelease_tag=${nextRelease.gitTag}\\n');}\""
+      }
+    ],
+    [
+      "@semantic-release/git",
+      {
+        "assets": [
+          "CHANGELOG.md",
+          "package.json",
+          "api/system.py",
+          "templates/agent_chat.html",
+          "templates/login.html",
+          "templates/admin.html",
+          "templates/dashboard.html"
+        ],
+        "message": "chore(release): ${nextRelease.gitTag} [skip ci]\n\n${nextRelease.notes}"
+      }
+    ],
+    [
+      "@semantic-release/github",
+      {
+        "draftRelease": true,
+        "releaseNameTemplate": "<%= nextRelease.gitTag %>",
+        "releaseBodyTemplate": "<%= nextRelease.notes %>\n\n---\n\n> Unsigned Business Analytics Agent desktop packages. Do not treat these artifacts as signed or notarized releases.",
+        "successComment": false,
+        "failComment": false
+      }
+    ]
+  ]
+}

@@ -3,11 +3,19 @@ name: Build desktop release
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "Package version without v prefix, for example 1.0.0"
+      dry_run:
+        description: "Preview Semantic Release calculation without cutting a release"
         required: false
-        default: "1.4.0"
+        type: boolean
+        default: false
+      version:
+        description: "Optional manual version without v prefix (e.g. 1.5.3); leave empty for Semantic Release"
+        required: false
+        type: string
+        default: ""
   push:
+    branches:
+      - main
     tags:
       - "v*"
 
@@ -15,15 +23,99 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-release-${{ github.ref }}
+  group: build-release-${{ inputs.version || github.ref }}
   cancel-in-progress: false
 
 env:
   PYTHON_VERSION: "3.11"
+  SEMANTIC_RELEASE_PACKAGES: >-
+    semantic-release@25.0.9
+    @semantic-release/changelog@7.0.0
+    @semantic-release/exec@7.1.0
+    @semantic-release/git@11.0.1
+    @semantic-release/github@12.0.11
+    conventional-changelog-conventionalcommits@9.3.1
 
 jobs:
+  analyze:
+    name: Analyze release commits
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]')
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.check.outputs.mode }}
+      should_release: ${{ steps.check.outputs.should_release }}
+      next_version: ${{ steps.check.outputs.next_version }}
+      next_tag: ${{ steps.check.outputs.next_tag }}
+    steps:
+      - name: Determine release mode
+        id: route
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF_NAME}"
+            version="${tag#v}"
+            echo "mode=tag" >> "$GITHUB_OUTPUT"
+            echo "next_version=$version" >> "$GITHUB_OUTPUT"
+            echo "next_tag=$tag" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
+            version="${{ inputs.version }}"
+            version="${version#v}"
+            echo "mode=manual" >> "$GITHUB_OUTPUT"
+            echo "next_version=$version" >> "$GITHUB_OUTPUT"
+            echo "next_tag=v$version" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=auto" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.route.outputs.mode == 'auto'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        if: steps.route.outputs.mode == 'auto'
+        with:
+          node-version: "24"
+
+      - name: Install semantic-release runtime
+        if: steps.route.outputs.mode == 'auto'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/semantic-release"
+          npm install --prefix "$RUNNER_TEMP/semantic-release" --no-audit --no-fund $SEMANTIC_RELEASE_PACKAGES
+
+      - name: Check commits with semantic-release (dry-run)
+        id: check
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          mode="${{ steps.route.outputs.mode }}"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          if [ "$mode" != "auto" ]; then
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "next_version=${{ steps.route.outputs.next_version }}" >> "$GITHUB_OUTPUT"
+            echo "next_tag=${{ steps.route.outputs.next_tag }}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          out_file="$RUNNER_TEMP/sr-dry-run.out"
+          rm -f "$out_file"
+          SR_DRY_RUN_OUTPUT="$out_file" node "$RUNNER_TEMP/semantic-release/node_modules/semantic-release/bin/semantic-release.js" --dry-run
+
+          if [ -f "$out_file" ] && grep -q '^should_release=true$' "$out_file"; then
+            cat "$out_file" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
     name: Test (${{ matrix.name }})
+    needs: analyze
+    if: >-
+      needs.analyze.outputs.should_release == 'true' &&
+      !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -65,12 +157,94 @@ jobs:
           python scripts/check_tool_contracts.py
           python -m pytest Function/Charts_generation/tests -q
 
+  semantic-release:
+    name: Cut release & update changelog
+    needs: [analyze, test]
+    if: >-
+      needs.analyze.outputs.mode == 'auto' &&
+      needs.analyze.outputs.should_release == 'true' &&
+      !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      release_id: ${{ steps.resolve.outputs.release_id }}
+      release_tag: ${{ steps.run.outputs.release_tag }}
+      release_version: ${{ steps.run.outputs.release_version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Install semantic-release runtime
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/semantic-release"
+          npm install --prefix "$RUNNER_TEMP/semantic-release" --no-audit --no-fund $SEMANTIC_RELEASE_PACKAGES
+
+      - name: Run semantic-release
+        id: run
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          out_file="$RUNNER_TEMP/sr-release.out"
+          rm -f "$out_file"
+          SR_RELEASE_OUTPUT="$out_file" node "$RUNNER_TEMP/semantic-release/node_modules/semantic-release/bin/semantic-release.js"
+          if [ -f "$out_file" ]; then
+            cat "$out_file" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Resolve draft release ID
+        id: resolve
+        if: steps.run.outputs.release_tag != ''
+        uses: actions/github-script@v8
+        env:
+          RELEASE_TAG: ${{ steps.run.outputs.release_tag }}
+        with:
+          github-token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          script: |
+            const { owner, repo } = context.repo;
+            const tag = process.env.RELEASE_TAG;
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner,
+              repo,
+              per_page: 100,
+            });
+            const release = releases.find(item => item.tag_name === tag);
+            if (!release) {
+              throw new Error(`Could not find draft release created by semantic-release: ${tag}`);
+            }
+            core.setOutput('release_id', String(release.id));
+            core.info(`Created draft release ${release.html_url} (id=${release.id})`);
+
   build-windows:
     name: Build Windows installer
-    needs: test
+    needs: [analyze, test, semantic-release]
+    if: >-
+      !failure() && !cancelled() &&
+      needs.analyze.result == 'success' &&
+      needs.test.result == 'success' &&
+      (
+        (needs.analyze.outputs.mode == 'auto' && needs.semantic-release.result == 'success' && needs.semantic-release.outputs.release_tag != '') ||
+        (needs.analyze.outputs.mode != 'auto' && needs.analyze.outputs.should_release == 'true')
+      )
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.semantic-release.outputs.release_tag || github.ref }}
       - uses: pnpm/action-setup@v6
         with:
           version: 11.7.0
@@ -96,7 +270,7 @@ jobs:
       - name: Resolve package version
         shell: pwsh
         run: |
-          $version = "${{ github.event.inputs.version || '' }}"
+          $version = "${{ needs.semantic-release.outputs.release_version || needs.analyze.outputs.next_version }}"
           if (-not $version) {
             $version = "${{ github.ref_name }}" -replace '^v', ''
           }
@@ -135,7 +309,15 @@ jobs:
 
   build-macos:
     name: Build macOS DMG (${{ matrix.name }})
-    needs: test
+    needs: [analyze, test, semantic-release]
+    if: >-
+      !failure() && !cancelled() &&
+      needs.analyze.result == 'success' &&
+      needs.test.result == 'success' &&
+      (
+        (needs.analyze.outputs.mode == 'auto' && needs.semantic-release.result == 'success' && needs.semantic-release.outputs.release_tag != '') ||
+        (needs.analyze.outputs.mode != 'auto' && needs.analyze.outputs.should_release == 'true')
+      )
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -151,6 +333,8 @@ jobs:
             artifact: macos-x64-package
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.semantic-release.outputs.release_tag || github.ref }}
       - uses: pnpm/action-setup@v6
         with:
           version: 11.7.0
@@ -183,7 +367,7 @@ jobs:
       - name: Resolve package version
         shell: bash
         run: |
-          version="${{ github.event.inputs.version || '' }}"
+          version="${{ needs.semantic-release.outputs.release_version || needs.analyze.outputs.next_version }}"
           if [ -z "$version" ]; then
             version="${GITHUB_REF_NAME#v}"
           fi
@@ -218,23 +402,36 @@ jobs:
             build/macos-package/reports/*.json
 
   release:
-    name: Create GitHub Release
-    needs: [build-windows, build-macos]
+    name: Upload & publish GitHub Release
+    needs: [analyze, semantic-release, build-windows, build-macos]
+    if: >-
+      !failure() && !cancelled() &&
+      needs.analyze.result == 'success' &&
+      needs.build-windows.result == 'success' &&
+      needs.build-macos.result == 'success' &&
+      (
+        (needs.analyze.outputs.mode == 'auto' && needs.semantic-release.result == 'success' && needs.semantic-release.outputs.release_id != '') ||
+        needs.analyze.outputs.mode != 'auto'
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.semantic-release.outputs.release_tag || github.ref }}
       - uses: actions/download-artifact@v8
         with:
           path: release-artifacts
       - name: Resolve release tag
         shell: bash
         run: |
-          # dispatch 输入 "1.0.0" → 拼 "v1.0.0";tag push 直接用 ref_name
-          version="${{ github.event.inputs.version || '' }}"
-          if [ -n "$version" ]; then
-            tag="v${version#v}"
+          mode="${{ needs.analyze.outputs.mode }}"
+          if [ "$mode" = "auto" ]; then
+            tag="${{ needs.semantic-release.outputs.release_tag }}"
+            draft_flag=""
+          elif [ "$mode" = "manual" ]; then
+            tag="${{ needs.analyze.outputs.next_tag }}"
             draft_flag="--draft"
           else
             tag="${GITHUB_REF_NAME}"
@@ -245,6 +442,7 @@ jobs:
             exit 2
           fi
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "RELEASE_MODE=$mode" >> "$GITHUB_ENV"
           echo "DRAFT_FLAG=$draft_flag" >> "$GITHUB_ENV"
       - name: Verify release artifact boundary
         shell: bash
@@ -267,9 +465,9 @@ jobs:
             echo "$forbidden" >&2
             exit 2
           fi
-      - name: Create release
+      - name: Upload installers to release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
         shell: bash
         run: |
           rm -rf release-upload
@@ -297,21 +495,46 @@ jobs:
             echo "No release files found." >&2
             exit 2
           fi
-          notes="Unsigned Business Analytics Agent desktop test packages. Do not treat these artifacts as signed or notarized releases."
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release edit "$RELEASE_TAG" \
-              --title "$RELEASE_TAG" \
-              --notes "$notes"
-            while IFS= read -r asset; do
-              case "$asset" in
-                *.exe|*.dmg) ;;
-                *) gh release delete-asset "$RELEASE_TAG" "$asset" -y ;;
-              esac
-            done < <(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
+
+          if [ "$RELEASE_MODE" = "auto" ]; then
+            # Preserve the Semantic Release changelog body; only upload installers.
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
           else
-            gh release create "$RELEASE_TAG" "${files[@]}" $DRAFT_FLAG \
-              --title "$RELEASE_TAG" \
-              --target ${{ github.sha }} \
-              --notes "$notes"
+            notes="Unsigned Business Analytics Agent desktop test packages. Do not treat these artifacts as signed or notarized releases."
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release edit "$RELEASE_TAG" \
+                --title "$RELEASE_TAG" \
+                --notes "$notes"
+              while IFS= read -r asset; do
+                case "$asset" in
+                  *.exe|*.dmg) ;;
+                  *) gh release delete-asset "$RELEASE_TAG" "$asset" -y ;;
+                esac
+              done < <(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
+              gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+            else
+              gh release create "$RELEASE_TAG" "${files[@]}" $DRAFT_FLAG \
+                --title "$RELEASE_TAG" \
+                --target ${{ github.sha }} \
+                --notes "$notes"
+            fi
           fi
+      - name: Publish Semantic Release draft
+        if: needs.analyze.outputs.mode == 'auto' && needs.semantic-release.outputs.release_id != ''
+        uses: actions/github-script@v8
+        env:
+          RELEASE_ID: ${{ needs.semantic-release.outputs.release_id }}
+          RELEASE_TAG: ${{ needs.semantic-release.outputs.release_tag }}
+        with:
+          github-token: ${{ secrets.RELEASE_TOKEN || github.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const release_id = Number(process.env.RELEASE_ID);
+            const { data } = await github.rest.repos.updateRelease({
+              owner,
+              repo,
+              release_id,
+              draft: false,
+              make_latest: 'true',
+            });
+            core.info(`Published release ${process.env.RELEASE_TAG}: ${data.html_url}`);
