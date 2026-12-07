@@ -759,6 +759,17 @@ outputs/charts
    - 如果是功能新增，请附上截图或录屏
    - 关联相关的 Issue（如有）
 
+### Commit 与 PR 标题规范（推送到 `main` 即生效）
+
+本仓库已启用 Semantic Release，推送或合并到 `main` 后将按以下规则自动发版、更新 `CHANGELOG.md`、同步版本号并构建安装包（完整规范见 [CONTRIBUTING.md](./CONTRIBUTING.md)）：
+
+- `fix: ...` / `perf: ...` / `revert: ...` → 自动发 **Patch** 版（`x.y.Z`）
+- `feat: ...` → 自动发 **Minor** 版（`x.Y.0`）
+- `feat!: ...` 或正文含 `BREAKING CHANGE:` → 自动发 **Major** 版（`X.0.0`）
+- `chore:` / `docs:` / `ci:` / `refactor:` / `style:` / `test:` / `build:` → **不触发发版**
+
+> Squash Merge 时将以 PR 标题作为 `main` 上的提交信息，请同步遵循上述规范；请勿在 PR 中手动修改版本号或 `CHANGELOG.md`。
+
 ### 代码规范
 
 - Python 代码遵循 [PEP 8](https://pep8.org/)

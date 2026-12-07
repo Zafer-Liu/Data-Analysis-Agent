@@ -703,6 +703,17 @@ We welcome every kind of contribution, whether you are fixing a bug, improving d
    - Include screenshots or a recording for new UI features
    - Link related issues, if any
 
+### Commit & PR Title Convention (Semantic Release)
+
+Pushes and merges to `main` automatically trigger version calculation, `CHANGELOG.md` updates, version synchronization, and desktop installer publishing (see [CONTRIBUTING.md](./CONTRIBUTING.md)):
+
+- `fix: ...` / `perf: ...` / `revert: ...` → automatically releases a **Patch** version (`x.y.Z`)
+- `feat: ...` → automatically releases a **Minor** version (`x.Y.0`)
+- `feat!: ...` or body containing `BREAKING CHANGE:` → automatically releases a **Major** version (`X.0.0`)
+- `chore:` / `docs:` / `ci:` / `refactor:` / `style:` / `test:` / `build:` → **does not trigger a release**
+
+> Follow this convention for PR titles as well (used on Squash Merge), and do not manually edit version numbers or `CHANGELOG.md`.
+
 ### Code Standards
 
 - Follow [PEP 8](https://pep8.org/) for Python code
