@@ -41,6 +41,8 @@ jobs:
     name: Analyze release commits
     if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       mode: ${{ steps.check.outputs.mode }}
       should_release: ${{ steps.check.outputs.should_release }}
