@@ -11,6 +11,7 @@
 <a href="https://trendshift.io/repositories/29216?utm_source=trendshift-badge&utm_medium=badge&utm_campaign=badge-trendshift-29216" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/29216/daily?language=JavaScript" alt="Zafer-Liu%2FData-Analysis-Agent | Trendshift" width="250" height="55"/></a>
 
 [![官方网站](https://img.shields.io/badge/%F0%9F%8C%90%20%E5%AE%98%E6%96%B9%E7%BD%91%E7%AB%99-sage--agent.online-2F74FF.svg)](https://sage-agent.online/)
+[![版本](https://img.shields.io/github/v/release/Zafer-Liu/Data-Analysis-Agent?label=%E7%89%88%E6%9C%AC&color=blue)](./CHANGELOG.md)
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)
 ![Flask](https://img.shields.io/badge/Backend-Flask-black.svg)
@@ -492,7 +493,7 @@ Model
 
 ## 📝 更新日志
 
-> **当前源码版本 `v1.5.2`** · 2026 年 11 月 16 日 · 安装包发布情况请查看 [Releases](https://github.com/Zafer-Liu/Data-Analysis-Agent/releases/latest)。
+> **当前版本 `v1.5.3`** · 完整更新记录请查看 **[CHANGELOG.md](./CHANGELOG.md)**，安装包发布请查看 **[Releases](https://github.com/Zafer-Liu/Data-Analysis-Agent/releases/latest)**。
 
 v1.5.2 将受控分析执行、远程训练与有界数据集接入主链路，新增集群 SQL 数据源、团队 A2A 通讯和语义定义追溯；分析执行、工具授权、取消与证据校验共用同一套边界。前端新增版本更新脚本，公开发布边界与桌面打包同步收口。
 
@@ -522,6 +523,7 @@ v1.3.0 参加飞书 AI 绝活黑客松，接入飞书机器人，内置多维表
 
 ### 📖 详细更新日志
 
+- [自动发布更新日志（CHANGELOG.md）](./CHANGELOG.md)
 - [Version Update Log（中文）](./Information/Version_Update_Log.md)
 - [Version Update Log (English)](./Information/Version_Update_Log_EN.md)
 

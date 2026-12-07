@@ -61,7 +61,23 @@ try {
         @{ Path = 'templates/agent_chat.html'; Rules = @($footerRule, $assetRule) },
         @{ Path = 'templates/login.html'; Rules = @($footerRule, $assetRule) },
         @{ Path = 'templates/admin.html'; Rules = @($assetRule) },
-        @{ Path = 'templates/dashboard.html'; Rules = @($assetRule) }
+        @{ Path = 'templates/dashboard.html'; Rules = @($assetRule) },
+        @{
+            Path = 'README.md'
+            Rules = @(@{
+                Pattern = '(?m)^(> \*\*Current version `v)[0-9]+\.[0-9]+\.[0-9]+(`\*\*)'
+                Value = $Version
+                Count = 1
+            })
+        },
+        @{
+            Path = 'README_CN.md'
+            Rules = @(@{
+                Pattern = '(?m)^(> \*\*[^\r\n`]+`v)[0-9]+\.[0-9]+\.[0-9]+(`\*\*)'
+                Value = $Version
+                Count = 1
+            })
+        }
     )
 
     # Validate every target before the first write, preserving unrelated text and JSON formatting.

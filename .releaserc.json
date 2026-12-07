@@ -62,6 +62,8 @@
       {
         "assets": [
           "CHANGELOG.md",
+          "README.md",
+          "README_CN.md",
           "package.json",
           "api/system.py",
           "templates/agent_chat.html",
