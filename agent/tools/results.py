@@ -138,7 +138,7 @@ class ToolResultEnvelope:
             "debug": self.debug,
         }
 
-    def to_model_text(self) -> str:
+    def to_model_text(self, *, query_diagnostics: dict | None = None) -> str:
         """Provider-safe tool content.
 
         The first line is intentionally human-readable so older prompt habits
@@ -155,6 +155,8 @@ class ToolResultEnvelope:
             "sources": self.sources,
             "artifacts": self.artifacts,
         }
+        if self.tool == "query_data" and self.ok and query_diagnostics:
+            data["query_diagnostics"] = query_diagnostics
         return (
             f"[TOOL_RESULT] {self.tool} {'OK' if self.ok else 'ERROR'}: {readable}\n"
             + json.dumps(data, ensure_ascii=False, default=str)

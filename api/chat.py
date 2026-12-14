@@ -17,6 +17,7 @@ from agent.activation import ActivationContext, INTERNAL_ACTIONS
 from agent.agent import BusinessAgent
 from agent.commands import CommandLoader, CommandType
 from agent.execution import (
+    TURN_LIMIT_ERROR_CODES,
     ExecutionCancelled, ExecutionDeadlineExceeded, ExecutionStopped,
     begin_request_execution, cancel_request_execution, finish_request_execution,
 )
@@ -1469,7 +1470,8 @@ def chat_stream(sid: str):
                     raw_stream_error = str(
                         event.get("message") or "Conversation failed"
                     )
-                    if hosted_model:
+                    turn_limit = str(event.get("code") or "") in TURN_LIMIT_ERROR_CODES
+                    if hosted_model and not turn_limit:
                         log.warning(
                             "[hosted-models] upstream stream failed sid=%s provider=%s",
                             sid,
@@ -1481,6 +1483,9 @@ def chat_stream(sid: str):
                             "code": "hosted_model_error",
                         }
                     stream_error = str(event.get("message") or raw_stream_error)
+                    if turn_limit:
+                        # Keep the existing conversation history notice, not an unfinished draft.
+                        collected[:] = [stream_error]
                 elif etype == "ask_user" and is_internal_feishu:
                     # The Web client renders a selectable card for this event.
                     # Feishu has no such card in this integration, so turn it
