@@ -88,14 +88,9 @@ Thank you to DolOffer for supporting this project! DolOffer is a platform focuse
 
 ## 📊 Benchmarks
 
-On **BIRD Mini-Dev 2026 (SQLite)**, Data Analysis Agent answered **395 of 500 questions correctly (79.0% EX)** using `deepseek-v4.1-flash-mb`. The agent inspected schemas and executed SQL against 11 databases. All 28 unfinished runs counted as failures.
+Data Analysis Agent achieved **79.0% execution accuracy (395/500)** on [BIRD Mini-Dev 2026 (SQLite)](./benchmarks/bird-mini-dev-2026-sqlite/README.md) using `deepseek-v4.1-flash-mb`. The agent inspected schemas and ran SQL across 11 databases, with one attempt per question.
 
-| Evaluation | Result | Scope |
-| --- | ---: | --- |
-| [BIRD Mini-Dev 2026](./benchmarks/bird-mini-dev-2026-sqlite/README.md) | **79.0%** (395/500) | All SQLite questions, one attempt each |
-| [LiveSQLBench Base-Lite](./benchmarks/README.md#livesqlbench) | **38.2%** (68/178) | SQLite query subset with supplied knowledge; no management tasks |
-
-These are self-reported results, not official rankings. The internal BIRD scorer recorded 80.6% including eight matches from failed turns. The reported 79.0% excludes those matches and all post-run retests.
+This is a self-reported result, not an official ranking. All 28 unfinished runs counted as incorrect, including eight that produced a matching query result. No retests contributed to the score.
 
 [Evaluation report](./benchmarks/README.md) · [BIRD predictions and offline verification](./benchmarks/bird-mini-dev-2026-sqlite/README.md#reproduce-the-score-without-a-model)
 

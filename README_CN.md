@@ -88,14 +88,9 @@
 
 ## 📊 基准评测
 
-在 **BIRD Mini-Dev 2026（SQLite）** 全部 500 道题中，智析 Agent 搭配 `deepseek-v4.1-flash-mb`，通过查询表结构和执行 SQL，**答对 395 题，执行准确率为 79.0%**。评测覆盖 11 个数据库，28 个未正常完成的任务全部计错。
+智析 Agent 搭配 `deepseek-v4.1-flash-mb`，在 [BIRD Mini-Dev 2026（SQLite）](./benchmarks/bird-mini-dev-2026-sqlite/README.md) 上取得 **79.0% 的执行准确率（395/500）**。评测覆盖 11 个数据库，Agent 通过查看表结构和执行 SQL 作答，每题一次。
 
-| 评测 | 成绩 | 范围 |
-| --- | ---: | --- |
-| [BIRD Mini-Dev 2026](./benchmarks/bird-mini-dev-2026-sqlite/README.md) | **79.0%**（395/500） | SQLite 全部查询题，每题一次 |
-| [LiveSQLBench Base-Lite](./benchmarks/README.md#livesqlbench) | **38.2%**（68/178） | SQLite 纯 SQL 查询子集，直接提供公开知识，不含管理任务 |
-
-以上是项目自测成绩，不代表官方排名。BIRD 内部评分器记录的 80.6% 包含 8 个运行报错但 SQL 命中的任务；公开成绩不计这 8 题的得分，也不纳入后续补测。
+这是项目自测成绩，不代表官方排名。28 个未正常完成的任务全部计错，包括 8 个查询结果正确但运行报错的任务。后续补测不计入成绩。
 
 [完整评测报告](./benchmarks/README.md#zh) · [BIRD 预测文件与离线核分方法](./benchmarks/bird-mini-dev-2026-sqlite/README.md#reproduce-the-score-without-a-model)
 
