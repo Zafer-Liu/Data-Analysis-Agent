@@ -482,7 +482,8 @@ if (globalThis.__baaAppDelegationRegistered) {
   // ── Bootstrap ─────────────────────────────────────────────────────
   (async () => {
     // Try to reuse the previous session (so autosave + in-memory history survive refresh)
-    const prevSID = localStorage.getItem("baa_session_id");
+    let prevSID = "";
+    try { prevSID = localStorage.getItem("baa_session_id") || ""; } catch (_) {}
     let sessionRestored = false;
     if (prevSID) {
       try {
@@ -494,7 +495,7 @@ if (globalThis.__baaAppDelegationRegistered) {
             sessionRestored = true;
           }
         }
-        if (!sessionRestored) {
+        if (!sessionRestored && ping.status === 404) {
           const hasJobs = await jobHistory.hasHistory(prevSID);
           if (hasJobs) {
             state.SID = prevSID;
@@ -505,17 +506,33 @@ if (globalThis.__baaAppDelegationRegistered) {
     }
 
     if (!sessionRestored) {
-      const r = await fetch("/api/session/new", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ memory_enabled: state.memoryEnabled !== false }),
-      });
-      state.SID = (await r.json()).session_id;
+      try {
+        const r = await fetch("/api/session/new", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ memory_enabled: state.memoryEnabled !== false }),
+        });
+        const data = await r.json();
+        if (!r.ok || !data.session_id) throw new Error("session unavailable");
+        state.SID = data.session_id;
+      } catch (_) {
+        window.BAA.overlay?.toast?.("会话初始化失败，请重新打开窗口后再试。", "err");
+        return;
+      }
     }
-    localStorage.setItem("baa_session_id", state.SID);
-    sessionStorage.setItem("baa_session_id", state.SID);
-    await window.BAA.chatStream?.loadFeishuConversationStatus?.();
+    const sid = state.SID;
+    try { localStorage.setItem("baa_session_id", sid); } catch (_) {}
+    try { sessionStorage.setItem("baa_session_id", sid); } catch (_) {}
     setSessionName(state.sessionName || "新会话", state.loadedSessionFilename || "");
+    const restore = async () => {
+      const files = await sessions.loadSavedList(prevSID);
+      await autosave.checkAutosaveOnLoad(sid, files);
+    };
+    // Desktop recovery must not depend on optional integrations starting up.
+    // Managed Web needs its owner-scoped storage initialized before listing.
+    const browserLocal = document.body.dataset.cloudManaged === "1";
+    if (!browserLocal) await restore();
+    await window.BAA.chatStream?.loadFeishuConversationStatus?.();
     await Promise.all([
       window.BAA.slash.loadCommands(),
       window.BAA.skills.loadSkills(),
@@ -524,8 +541,8 @@ if (globalThis.__baaAppDelegationRegistered) {
     await window.BAA.models.loadModels();
     await window.BAA.models.loadBuiltinProviders();
     await initializeLocalStorageSetup();
+    if (browserLocal) await restore();
     await window.BAA.knowledge?.restoreBrowserKnowledge?.();
-    await sessions.loadSavedList();
     await datasource.loadWarehouseList();
     await datasource.loadDatasourceConfigs();
     // Reflect packaged builds without bundled MCP resources immediately;
@@ -551,9 +568,6 @@ if (globalThis.__baaAppDelegationRegistered) {
 
     // Sync workspace mount state (sidebar dot + modal Vue state)
     if (window.BAA.workspace) window.BAA.workspace.loadStatus();
-
-    // Check for a resumable auto-save from the previous session
-    autosave.checkAutosaveOnLoad();
   })();
 })();
 }

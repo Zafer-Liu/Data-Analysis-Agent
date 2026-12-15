@@ -1,6 +1,6 @@
 // Compatibility message helpers + token bar + /status renderer.
 import { state } from "../core/app-store.js";
-import { $, scrollBottom } from "../core/dom.js";
+import { $, scrollBottom, scrollReset } from "../core/dom.js";
 import { getUiIsland } from "../core/ui-registry.js";
 import { renderMd } from "./markdown.js";
 
@@ -85,8 +85,40 @@ import { renderMd } from "./markdown.js";
     msgs.appendChild(div);
     // 绑定气泡内图片交互
     bindBubbleImages(div.querySelector(".msg-bubble"));
-    scrollBottom();
+    if (!options.deferScroll) scrollBottom();
     return div;
+  }
+
+  export function visibleMessages(history) {
+    if (!Array.isArray(history)) return [];
+    return history.filter(msg =>
+      (msg?.role === "user" || msg?.role === "assistant") && !msg.tool_calls?.length &&
+      typeof msg.content === "string" && msg.content.trim()
+    );
+  }
+
+  // Both manual loads and autosave recovery must restore the same bubbles.
+  export function appendHistory(history, { replace = false } = {}) {
+    const visible = visibleMessages(history);
+    if (!visible.length) return 0;
+    if (replace) clearMessages();
+    const elements = getUiIsland("chat")?.appendHistory?.(visible);
+    visible.forEach((msg, index) => {
+      const el = elements ? elements[index] : appendMsg(msg.role, msg.content, { variant: "restored", deferScroll: true });
+      if (msg.role !== "assistant") return;
+      const bubble = el.querySelector(".msg-bubble");
+      try {
+        if (msg.reasoning) window.BAA.chatStream.restoreReasoning(bubble, msg.reasoning);
+        if (Array.isArray(msg.chart_ids)) {
+          for (const cid of msg.chart_ids) bubble.before(window.BAA.chatStream.buildChartFrame(cid));
+        }
+      } catch (error) {
+        // A missing attachment must not hide the rest of the conversation.
+        console.warn("[BAA] Could not restore message attachments", error?.name);
+      }
+    });
+    scrollReset();
+    return visible.length;
   }
 
   export function sysMsg(text) {
@@ -155,7 +187,10 @@ import { renderMd } from "./markdown.js";
   export function showStatus() {
     const provKey   = $("model-sel").value;
     const cfg       = state.modelConfigs[provKey] || {};
-    const modelName = cfg.model || provKey || t('status.no_model');
+    // The status card is Markdown, but a custom display name is plain text.
+    const modelName = cfg.is_custom && cfg.name
+      ? String(cfg.name).replace(/[\r\n]+/g, " ").replace(/[\\`*_[\]<>~|&]/g, "\\$&")
+      : cfg.model || provKey || t('status.no_model');
     const ctx       = state.tokenState.contextWindow;
     const pct       = (ctx && state.tokenState.promptTokens)
       ? ` (${(state.tokenState.promptTokens / ctx * 100).toFixed(1)}%)`

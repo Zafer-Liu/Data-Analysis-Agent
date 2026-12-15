@@ -1,6 +1,7 @@
 const SCROLL_THRESHOLD = 80;
 let userScrolledUp = false;
 let scrollLocked = false;
+let streamScrollPending = false;
 let scrollBtn = null;
 
 export function $(id) {
@@ -65,14 +66,47 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 });
 
-export function scrollBottom(force = false) {
-  const messages = messagesElement();
-  if (!messages || (!force && userScrolledUp)) return;
+// The SSE reader awaits this yield. A minimized or occluded WebView may never
+// issue a frame, so it must not own the lifetime of the stream or its save.
+export function nextStreamPaint() {
+  if (document.hidden) return Promise.resolve();
+  return new Promise((resolve) => {
+    if (!window.requestAnimationFrame) {
+      setTimeout(resolve, 0);
+      return;
+    }
+    const deadline = setTimeout(() => {
+      window.cancelAnimationFrame?.(frame);
+      resolve();
+    }, 100);
+    const frame = window.requestAnimationFrame(() => {
+      clearTimeout(deadline);
+      setTimeout(resolve, 0);
+    });
+  });
+}
 
+function scrollToEnd(messages) {
   scrollLocked = true;
   messages.scrollTop = messages.scrollHeight;
   requestAnimationFrame(() => {
     scrollLocked = false;
+  });
+}
+
+export function scrollBottom(force = false) {
+  const messages = messagesElement();
+  if (!messages || (!force && userScrolledUp)) return;
+  if (force || !messages.classList.contains("streaming")) {
+    scrollToEnd(messages);
+    return;
+  }
+  // Many deltas can arrive before a frame. Read layout once, not per token.
+  if (streamScrollPending) return;
+  streamScrollPending = true;
+  requestAnimationFrame(() => {
+    streamScrollPending = false;
+    if (!userScrolledUp && messages.classList.contains("streaming")) scrollToEnd(messages);
   });
 }
 

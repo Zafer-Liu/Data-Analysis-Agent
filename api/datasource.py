@@ -769,7 +769,8 @@ def load_data_warehouse(sid: str):
     filename = (request.json or {}).get("filename", "").strip()
     if not filename:
         return jsonify({"error": "未指定数据仓库文件"}), 400
-    path = _warehouse_file(filename, user_id=_resolve_user_id())
+    user_id = _resolve_user_id()
+    path = _warehouse_file(filename, user_id=user_id)
     if not path.exists() or path.suffix != ".json":
         return jsonify({"error": "数据仓库不存在"}), 404
     try:
@@ -778,21 +779,21 @@ def load_data_warehouse(sid: str):
         return jsonify({"error": f"读取失败: {exc}"}), 500
 
     sess = session_manager.get_or_create(sid)
-    sess.data_source = None
     restored = []
     errors = []
     for info in data.get("sources") or []:
         try:
             source = _restore_source(info, sid=sid, user_id=user_id)
-            source_id = sess.add_source(source)
-            restored.append((source_id, bool(info.get("active", True))))
+            restored.append((source, bool(info.get("active", True))))
         except Exception as exc:
             errors.append(f"{info.get('name') or info.get('kind')}: {exc}")
 
     if not restored:
         return jsonify({"error": "数据仓库中的数据源均恢复失败", "errors": errors}), 400
 
-    sess._active_ids = [source_id for source_id, active in restored if active]
+    sess.data_source = None
+    installed = [(sess.add_source(source), active) for source, active in restored]
+    sess._active_ids = [source_id for source_id, active in installed if active]
     sess._combined_schema_cache = None
     sess._invalidate_merged_source()
     log.info(

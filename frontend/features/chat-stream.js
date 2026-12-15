@@ -15,9 +15,10 @@ import {
   state,
   updateTokenBar,
 } from "../core/page-runtime.js";
+import { nextStreamPaint } from "../core/dom.js";
 import { getUiIsland } from "../core/ui-registry.js";
 import { mirrorGeneratedExport } from "../core/local-data-store.js";
-import { scheduleAutosave, setLoadedName } from "../legacy/autosave.js";
+import { resetAutosave, triggerAutosave } from "../legacy/autosave.js";
 import { open as openCheckpoints } from "../legacy/checkpoints.js";
 import { commandHandlers } from "../legacy/command_handlers.js";
 import { resetSourceState } from "../legacy/datasource.js";
@@ -472,6 +473,8 @@ import {
     _refreshQueuePositions();
     await window.BAA.slash?.loadCommands?.();
     clearCmd(); clearSkill(); clearMessages();
+    resetAutosave();
+    window.BAA.sidebar?.setSessionName?.("新会话", "");
     state.tokenState = {
       promptTokens: 0, totalInput: 0, totalOutput: 0,
       contextWindow: state.tokenState.contextWindow,
@@ -797,6 +800,10 @@ import {
   _registerCommandHandlers();
 
   async function sendMessage() {
+    if (!state.SID || state.sessionSwitching) {
+      window.BAA.overlay?.toast?.("会话尚未就绪，请稍后再发送。", "info");
+      return;
+    }
     const input = $("msg-input");
     const suggestionAccepted = _hasPromptSuggestionMarker(input) && !input.value.trim();
     let text  = suggestionAccepted ? state.promptSuggestionText.trim() : input.value.trim();
@@ -897,7 +904,7 @@ import {
 
   // Confirm / revise stream for ppt/excel/report/dashboard outline cards.
   async function sendConfirmStream(payload) {
-    if (state.isStreaming && !state.askUserPending) return;
+    if (!state.SID || state.sessionSwitching || (state.isStreaming && !state.askUserPending)) return;
     // Inherit global settings so confirm/answer turns respect the same toggles.
     payload.teams_enabled = !!state.teamsEnabled;
     payload.auto_match_skill = state.autoMatchSkill !== false;
@@ -972,6 +979,10 @@ import {
     if (state.analysisContext && !payload.data_context) {
       payload.data_context = state.analysisContext;
     }
+    const sid = state.SID;
+    $("autosave-restore-banner")?.remove();
+    let serverSave = null;
+    let receivedDone = false;
     let streamHadIssue = false;
     state._stopRequested = false;
     $("messages").classList.add("streaming");
@@ -981,7 +992,7 @@ import {
       while (true) {
         let reader = null;
         try {
-          const resp = await fetch(`/api/session/${state.SID}/chat`, {
+          const resp = await fetch(`/api/session/${sid}/chat`, {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
           });
@@ -1008,6 +1019,8 @@ import {
             try {
               const event = JSON.parse(line.slice(6));
               receivedEvent = true;
+              if (event.type === "autosave") serverSave = event;
+              if (event.type === "done") receivedDone = true;
               if (event.type === "error" || event.type === "stopped") streamHadIssue = true;
               await handleEvent(event, stepsEl, bubbleEl, typing);
             }
@@ -1053,6 +1066,10 @@ import {
         }
       }
     } finally {
+      // Do not re-save a desktop commit or snapshot an interrupted tool chain.
+      if (serverSave || (receivedDone && !streamHadIssue && !state._stopRequested && !state.askUserPending)) {
+        await triggerAutosave(sid, serverSave);
+      }
       $("messages").classList.remove("streaming");
       _hideReconnectBadge(stepsEl);
       if (state.askUserPending) {
@@ -1075,7 +1092,6 @@ import {
         state.isStreaming   = false;
         syncSendButton();
         scrollBottom();
-        scheduleAutosave();
         state.silentContinuation = false;
         state.activeTurn = null;
         _drainMessageQueue();
@@ -1817,32 +1833,23 @@ import {
   const STREAM_PAINT_EVENTS = new Set(["text_delta", "reasoning_delta"]);
   let lastStreamPaintAt = 0;
 
-  function _nextPaint() {
-    return new Promise(resolve => {
-      if (window.requestAnimationFrame) {
-        requestAnimationFrame(() => setTimeout(resolve, 0));
-      } else {
-        setTimeout(resolve, 0);
-      }
-    });
-  }
-
   async function handleEvent(ev, stepsEl, bubbleEl, typing) {
     const fn = SSE_HANDLERS[ev.type];
     if (fn) fn(ev, { stepsEl, bubbleEl, typing });
-    if (PAINT_BREAK_EVENTS.has(ev.type)) await _nextPaint();
+    if (PAINT_BREAK_EVENTS.has(ev.type)) await nextStreamPaint();
     else if (STREAM_PAINT_EVENTS.has(ev.type) && Date.now() - lastStreamPaintAt > 50) {
       lastStreamPaintAt = Date.now();
-      await _nextPaint();
+      await nextStreamPaint();
     }
   }
 
   // ── New chat ───────────────────────────────────────────────────────
   async function newChat() {
-    _invalidatePromptSuggestion();
-    state.pendingMessages.length = 0;
-    state.editingQueuedId = "";
-    _refreshQueuePositions();
+    if (state.sessionSwitching || state.isStreaming) {
+      window.BAA.overlay?.toast?.("请等待当前会话处理完成。", "info");
+      return;
+    }
+    state.sessionSwitching = true;
     try {
       const r = await fetch("/api/session/new", {
         method: "POST",
@@ -1850,16 +1857,20 @@ import {
         body: JSON.stringify({ memory_enabled: state.memoryEnabled !== false }),
       });
       const data = await r.json();
+      if (!r.ok || !data.session_id) throw new Error("session unavailable");
       state.SID = data.session_id;
-      state.sessionName = "新会话";
-      state.loadedSessionFilename = "";
-      localStorage.setItem("baa_session_id", state.SID);
-    sessionStorage.setItem("baa_session_id", state.SID);
-    await switchJobHistorySession(state.SID);
-    await _loadFeishuConversationStatus();
     } catch (_) {
-      // Front-end resets either way; backend will rebuild on next send.
+      window.BAA.overlay?.toast?.("新建会话失败，已保留当前对话。", "err");
+      return;
+    } finally {
+      state.sessionSwitching = false;
     }
+    _invalidatePromptSuggestion();
+    state.pendingMessages.length = 0;
+    state.editingQueuedId = "";
+    _refreshQueuePositions();
+    try { localStorage.setItem("baa_session_id", state.SID); } catch (_) {}
+    try { sessionStorage.setItem("baa_session_id", state.SID); } catch (_) {}
 
     // 新 session 创建后立即将前端当前选中的模型同步给后端，
     // 否则后端 session 会用默认模型（deepseek）响应第一条消息。
@@ -1873,17 +1884,19 @@ import {
 
     clearCmd();
     clearSkill();
-    await Promise.all([
-      window.BAA.slash?.loadCommands?.(),
-      window.BAA.skills?.loadSkills?.(),
-    ]);
     resetSourceState();
-    setLoadedName("", "");
+    resetAutosave();
     window.BAA.sidebar?.setSessionName?.("新会话", "");
     clearMessages();
     state.tokenState = { promptTokens: 0, totalInput: 0, totalOutput: 0, contextWindow: null };
     updateTokenBar();
     showWelcome();
+    await Promise.allSettled([
+      switchJobHistorySession(state.SID),
+      _loadFeishuConversationStatus(),
+      window.BAA.slash?.loadCommands?.(),
+      window.BAA.skills?.loadSkills?.(),
+    ]);
   }
 
   function retryLast() {

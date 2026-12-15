@@ -77,6 +77,15 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 120px;
 }
+/* Replaying a conversation should not start a compositor animation per row.
+   WebView2 can also leave skipped message tiles blank after resize/restore. */
+.msg.msg-restored,
+.baa-webview2 .msg { animation: none; }
+.baa-webview2 .msg {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}
+.baa-webview2 .messages { scroll-behavior: auto; }
 @keyframes msgSlideIn { 
   from { 
     opacity: 0; 

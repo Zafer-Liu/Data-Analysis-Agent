@@ -13,6 +13,7 @@ import os
 import shutil
 import time
 import zipfile
+from itertools import chain, islice
 from pathlib import Path
 
 from .dataset_snapshot import SnapshotWriter, canonical_hash, check_cancel, file_fingerprint, file_sha256
@@ -131,7 +132,22 @@ def _csv_records(path, fmt, options, limits, *, cancel=None):
             raise ImportFailure('corrupt_row', str(exc)) from exc
 
 
-def _xlsx_metadata(path, limits, *, cancel=None):
+def _sample_rows(names, rows, limits, *, field_overhead=0):
+    """Split a bounded sample from the stream without losing the byte-limit row."""
+    samples = {name: [] for name in names}
+    size = 0
+    for row in islice(rows, limits['sample_rows']):
+        size += len(row) * field_overhead + sum(len(str(v).encode('utf-8')) for v in row if v is not None)
+        if size > limits['sample_bytes']:
+            return samples, chain((row,), rows)
+        for index, name in enumerate(names):
+            samples[name].append(row[index] if index < len(row) else None)
+    return samples, rows
+
+
+def _xlsx_metadata(path, limits, *, formulas='cached', cancel=None):
+    if formulas not in ('cached', 'reject'):
+        raise ImportFailure('unsupported_formula_policy', 'XLSX formulas must be cached or reject')
     if path.stat().st_size > limits["max_xlsx_bytes"]:
         raise ImportFailure("xlsx_compressed_limit", "Workbook exceeds compressed XLSX limit; convert to CSV/Parquet")
     total = 0
@@ -169,14 +185,23 @@ def _xlsx_metadata(path, limits, *, cancel=None):
                 continue
             with archive.open(info) as stream:
                 stack = []
+                # Children are cleared immediately. Remember which cell owns each
+                # formula/result so data_only cannot silently turn a missing cache into NULL.
+                formula_cell = cached_cell = None
                 for event, node in ET.iterparse(stream, events=('start', 'end')):
                     check_cancel(cancel)
                     if event == 'start':
                         stack.append(node)
                         continue
                     tag = node.tag.rsplit('}', 1)[-1]
-                    if tag == 'f':
-                        raise ImportFailure('xlsx_formula', 'Formula cells require an exported value-only workbook')
+                    if tag == 'f' and len(stack) > 1:
+                        if formulas == 'reject':
+                            raise ImportFailure('xlsx_formula', 'Formula cells are disabled by formulas=reject')
+                        formula_cell = stack[-2]
+                    if tag == 'v' and len(stack) > 1:
+                        # An empty string result is valid; an empty numeric <v/> is not.
+                        if node.text or stack[-2].get('t') == 'str':
+                            cached_cell = stack[-2]
                     if tag == 'c':
                         if node.get('t') == 'e':
                             raise ImportFailure('xlsx_cell_error', 'Workbook contains an error cell')
@@ -184,6 +209,9 @@ def _xlsx_metadata(path, limits, *, cancel=None):
                         reference = re.fullmatch(r'([A-Z]{1,3})([0-9]{1,7})', node.get('r', ''))
                         if not reference:
                             raise ImportFailure('xlsx_coordinate', 'Invalid workbook cell coordinate')
+                        if formula_cell is node and cached_cell is not node:
+                            raise ImportFailure('xlsx_formula_no_cache',
+                                                f'单元格 {reference[0]} 的公式没有保存计算结果。请用 Excel 或 WPS 重新计算并保存后再上传，或将公式粘贴为值。')
                         column = 0
                         for character in reference[1]:
                             column = column * 26 + ord(character) - 64
@@ -191,8 +219,8 @@ def _xlsx_metadata(path, limits, *, cancel=None):
                             raise ImportFailure('column_limit', 'Workbook coordinates exceed supported dimensions')
                         if cell_count > limits['max_cells']:
                             raise ImportFailure('xlsx_cells_limit', 'Workbook exceeds max_cells')
-                    if tag == 't' and len((node.text or '').encode('utf-8')) > limits['max_cell_bytes']:
-                        raise ImportFailure('cell_limit', 'Workbook text exceeds max_cell_bytes')
+                    if tag in ('t', 'v') and len((node.text or '').encode('utf-8')) > limits['max_cell_bytes']:
+                        raise ImportFailure('cell_limit', 'Workbook cell exceeds max_cell_bytes')
                     node.clear()
                     stack.pop()
                     if stack:
@@ -200,13 +228,16 @@ def _xlsx_metadata(path, limits, *, cancel=None):
     return total
 
 
-def _xlsx_schemas(path, options, limits, *, cancel=None):
+def _open_xlsx(path, options):
     import openpyxl
+    return openpyxl.load_workbook(path, read_only=True, keep_links=False,
+                                  data_only=options.get('formulas', 'cached') == 'cached')
+
+
+def _xlsx_schemas(path, options, limits, *, cancel=None):
     import pyarrow as pa
-    decompressed = _xlsx_metadata(path, limits, cancel=cancel)
-    if options.get("formulas", "reject") != "reject":
-        raise ImportFailure("unsupported_formula_policy", "Streaming XLSX currently requires formulas=reject; export cached values first")
-    workbook = openpyxl.load_workbook(path, read_only=True, data_only=False, keep_links=False)
+    decompressed = _xlsx_metadata(path, limits, formulas=options.get('formulas', 'cached'), cancel=cancel)
+    workbook = _open_xlsx(path, options)
     try:
         selected = options.get("sheets", workbook.sheetnames)
         if not isinstance(selected, list) or not selected or len(workbook.sheetnames) > limits["max_sheets"] or len(selected) > limits["max_sheets"]:
@@ -230,25 +261,20 @@ def _xlsx_schemas(path, options, limits, *, cancel=None):
                 header = next(rows, None)
             if not header:
                 continue
-            if len(header) > limits["max_columns"]:
-                raise ImportFailure("column_limit", "Workbook has too many columns")
+            _check_xlsx_row(header, limits)
             original = [str(c.value) if c.value is not None else f"column_{i + 1}" for i, c in enumerate(header)]
-            sample, sample_size = [], 0
-            for row in rows:
-                check_cancel(cancel)
-                _check_xlsx_row(row, limits)
-                values = [c.value for c in row]
-                sample_size += sum(len(str(v).encode("utf-8")) for v in values if v is not None)
-                if sample_size > limits["sample_bytes"]:
-                    break
-                sample.append(values)
-                if len(sample) >= limits["sample_rows"]:
-                    break
+
+            def value_rows():
+                for row in rows:
+                    check_cancel(cancel)
+                    _check_xlsx_row(row, limits)
+                    yield [c.value for c in row]
+
+            samples, remaining = _sample_rows(original, value_rows(), limits)
             requested = options.get("schema_policy", {})
             requested = requested.get("tables", {}).get(sheet_name, requested)
             # Cell types, not numeric value ranges, determine Excel dates.
             native = []
-            samples = {name: [r[i] if i < len(r) else None for r in sample] for i, name in enumerate(original)}
             for raw in original:
                 values = [v for v in samples[raw] if v is not None]
                 if values and all(isinstance(v, dt.datetime) for v in values):
@@ -258,7 +284,8 @@ def _xlsx_schemas(path, options, limits, *, cancel=None):
                 else:
                     dtype = None
                 native.append(dtype)
-            policy = freeze_schema(original, requested=requested, samples=samples, infer=bool(options.get("infer_types", True)))
+            policy = freeze_schema(original, requested=requested, samples=samples, remaining_rows=remaining,
+                                   infer=bool(options.get('infer_types', True)))
             for index, dtype in enumerate(native):
                 explicit = requested.get("columns", [])
                 explicit_names = set(explicit) if isinstance(explicit, dict) else {c.get("original_name", c.get("name")) for c in explicit}
@@ -313,27 +340,25 @@ def _create_import_plan_local(input_path, *, owner_id, session_id, workspace_id=
             names = next(records, None)
             if not names:
                 raise ImportFailure('invalid_input', 'CSV requires a header')
-            samples = {name: [] for name in names}
-            sample_bytes = sample_rows = skipped = 0
-            for row in records:
-                if len(row) != len(names):
+            requested = options.get('schema_policy') or {}
+
+            def valid_rows():
+                skipped = 0
+                for count, row in enumerate(records, 1):
+                    if count > limits_budget.max_rows:
+                        limits_budget.check_usage(rows=count)
+                    if len(row) == len(names):
+                        yield row
+                        continue
                     skipped += 1
-                    requested = options.get('schema_policy', {})
                     if requested.get('bad_rows') != 'skip' or skipped > requested.get('max_bad_rows', 0):
                         raise ImportFailure('corrupt_row', 'CSV record width differs from header')
-                    continue
-                size = sum(len(v.encode('utf-8')) + 16 for v in row)
-                if sample_bytes + size > limits['sample_bytes']:
-                    break
-                for name, value in zip(names, row):
-                    samples[name].append(value)
-                sample_bytes += size
-                sample_rows += 1
-                if sample_rows >= limits['sample_rows']:
-                    break
+
+            samples, remaining = _sample_rows(names, valid_rows(), limits, field_overhead=16)
+            policy = freeze_schema(names, requested=requested, samples=samples, remaining_rows=remaining,
+                                   infer=bool(options.get('infer_types', True)))
         finally:
             records.close()
-        policy = freeze_schema(names, requested=options.get("schema_policy"), samples=samples, infer=bool(options.get("infer_types", True)))
         tables = [{"name": table_name, "schema_policy": policy}]
         decompressed = None
     elif fmt == "parquet":
@@ -449,8 +474,7 @@ def _batches(plan, *, reject_row, cancel):
                     raise ImportFailure("batch_bytes_exceeded", "Decoded Parquet batch exceeds batch_bytes")
                 yield table, convert_batch(batch, table["schema_policy"], reject_row=reject_row)
     else:
-        import openpyxl
-        workbook = openpyxl.load_workbook(path, read_only=True, data_only=False, keep_links=False)
+        workbook = _open_xlsx(path, options)
         cells = 0
         try:
             for table in plan["tables"]:

@@ -1,10 +1,9 @@
 // Compatibility saved-session operations: save / list / load / delete.
-import { appendMsg, clearMessages, sysMsg, updateTokenBar } from "./msg.js";
-import { renderMd } from "./markdown.js";
+import { appendHistory, sysMsg, updateTokenBar, visibleMessages } from "./msg.js";
 import { $, esc, hideWelcome } from "../core/dom.js";
 import { closeOverlay, openOverlay, toast } from "../core/overlay.js";
 import { renderSourceList, setSrc, uploadStoredFiles } from "./datasource.js";
-import { setLoadedName } from "./autosave.js";
+import { resetAutosave } from "./autosave.js";
 import {
   deleteLocalSession,
   filesForLocalSession,
@@ -54,7 +53,6 @@ async function saveSession() {
       closeOverlay("ov-save");
       toast(t("toast.saved", { name: record.name }), "ok");
       window.BAA.sidebar?.setSessionName?.(record.name, record.filename);
-      setLoadedName(record.name, record.filename);
       await loadSavedList();
     } catch (error) {
       errEl.textContent = error.message || String(error);
@@ -91,7 +89,7 @@ function openRenameDialog(filename, name) {
   }, 80);
 }
 
-async function loadSavedList() {
+async function loadSavedList(recoverySid) {
   const box = $("saved-list");
   let list;
   try {
@@ -101,31 +99,29 @@ async function loadSavedList() {
         filename: record.filename,
         name: record.name,
         saved_at: record.saved_at,
-        msg_count: (record.payload?.history || []).filter(
-          (message) =>
-            ["user", "assistant"].includes(message?.role) &&
-            message?.content &&
-            !message?.tool_calls,
-        ).length,
+        msg_count: visibleMessages(record.payload?.history).length,
         ds_name: record.payload?.data_source?.display_name || "",
         is_autosave: record.is_autosave,
         session_id: record.session_id,
       }));
     } else {
-      const r = await fetch("/api/saved-sessions");
+      const query = recoverySid === undefined ? "" : `?recovery_sid=${encodeURIComponent(recoverySid)}`;
+      const r = await fetch(`/api/saved-sessions${query}`, { cache: "no-store" });
       list = await r.json();
+      if (!r.ok || !Array.isArray(list)) throw new Error(list?.error || "存档列表格式无效");
     }
   } catch (error) {
-    box.innerHTML = `<div class="saved-empty">本地对话读取失败：${esc(error.message || String(error))}</div>`;
-    return;
+    if (box) box.innerHTML = `<div class="saved-empty">本地对话读取失败：${esc(error.message || String(error))}</div>`;
+    return [];
   }
+  if (!box) return list;
   if (!list.length) {
     box.innerHTML = `<div class="saved-empty">${t("saved_empty")}</div>`;
-    return;
+    return list;
   }
   box.innerHTML = list
     .map((s) => {
-      const date = s.saved_at ? s.saved_at.slice(0, 16).replace("T", " ") : "";
+      const date = String(s.saved_at || "").slice(0, 16).replace("T", " ");
       // Unified card: same structure for manual and autosave
       // Only difference: autosave shows a small badge in the meta line
       const rawName = String(s.name || "");
@@ -141,7 +137,7 @@ async function loadSavedList() {
           : rawName || date || s.filename,
       );
       const badge = s.is_autosave ? `<span class="saved-badge">自动保存</span>` : "";
-      const metaParts = [date, `${s.msg_count} 条`];
+      const metaParts = [esc(date), `${s.msg_count} 条`];
       if (s.ds_name) metaParts.push(esc(s.ds_name));
       const meta = metaParts.filter(Boolean).join(" · ");
       return `
@@ -158,6 +154,7 @@ async function loadSavedList() {
         </div>`;
     })
     .join("");
+  return list;
 }
 
 function _elapsedLabel(startedAt) {
@@ -229,48 +226,71 @@ function cancelLoadSession() {
 }
 
 async function loadSavedSession(filename, name) {
+  const sid = state.SID;
+  const busy = () => !sid || sid !== state.SID || state.sessionSwitching || state.isStreaming;
+  if (busy()) {
+    toast(state.isStreaming ? "请等待当前对话完成后再加载历史。" : t("toast.load_busy"), "err");
+    return;
+  }
   if (
     !(await window.BAA.ui?.confirm?.({
       title: t("confirm.title"),
       message: t("confirm.load", { name }),
-    }))
+    })) || busy()
   )
     return;
-  if (activeLoad) {
-    toast(t("toast.load_busy"), "err");
-    return;
-  }
 
   // 告诉后端保留当前 session 已设的模型（keep_provider），
   // 历史文件中的 model_provider 不会覆盖 session。
   const controller = new AbortController();
   const timer = showLoadMask(name, controller);
-  let d;
+  state.sessionSwitching = true;
+  let restored = false;
   try {
     let r;
     let localRecord = null;
     if (isBrowserLocalMode()) {
       localRecord = await getLocalSession(filename);
       if (!localRecord?.payload) throw new Error("浏览器中的本地对话不存在或已被清理");
-      r = await fetch(`/api/session/${state.SID}/restore-local`, {
+      r = await fetch(`/api/session/${sid}/restore-local`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ payload: localRecord.payload, keep_provider: true }),
         signal: controller.signal,
       });
     } else {
-      r = await fetch(`/api/session/${state.SID}/load`, {
+      r = await fetch(`/api/session/${sid}/load`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ filename, keep_provider: true }),
         signal: controller.signal,
       });
     }
-    d = await r.json();
-    if (!r.ok || d.error) {
+    const d = await r.json();
+    if (controller.signal.aborted || state.SID !== sid || state.isStreaming) return;
+    if (!r.ok || !d.ok || d.error) {
       toast(d.error || "对话恢复失败", "err");
       return;
     }
+    // Validate and display the conversation before any optional data source
+    // or extension refresh can fail or hang. Empty snapshots leave the view intact.
+    if (!appendHistory(d.history, { replace: true })) {
+      toast("该存档没有可恢复的对话消息。", "err");
+      return;
+    }
+    restored = true;
+    resetAutosave();
+    hideWelcome();
+    window.BAA.sidebar?.setSessionName?.(d.name || name, filename);
+    state.tokenState = {
+      promptTokens: 0,
+      totalInput: d.total_input || 0,
+      totalOutput: d.total_output || 0,
+      contextWindow: state.tokenState?.contextWindow || null,
+    };
+    updateTokenBar();
+    sysMsg(t("sys.loaded", { name: d.name }));
+    toast(t("toast.loaded", { name: d.name }), "ok");
 
     if (localRecord) {
       const localFiles = await filesForLocalSession(localRecord);
@@ -292,13 +312,14 @@ async function loadSavedSession(filename, name) {
       }
     }
 
-    clearMessages();
-    hideWelcome();
-
     // Update sidebar datasource status + source list
     if (d.ds_connected) {
       setSrc(d.ds_name, "src.restored", true);
-      toast(t("src.restored_toast", { name: d.ds_name }), "ok");
+      if (d.missing_files) {
+        toast(`对话已恢复，但有 ${d.missing_files} 个文件无法重新连接。请检查数据源。`, "err");
+      } else {
+        toast(t("src.restored_toast", { name: d.ds_name }), "ok");
+      }
     } else if (d.ds_lost) {
       setSrc(d.ds_name + t("src.lost_suffix"), "src.lost_hint", false);
       toast(t("src.lost_hint"), "err");
@@ -311,7 +332,7 @@ async function loadSavedSession(filename, name) {
     // endpoint reflects the restored state. Without this, the sidebar source
     // list stays stale (showing the previous session's sources or nothing).
     try {
-      const sr = await fetch(`/api/session/${state.SID}/sources`, { signal: controller.signal });
+      const sr = await fetch(`/api/session/${sid}/sources`, { signal: controller.signal });
       const sd = await sr.json();
       const sources = sd.sources || [];
       renderSourceList(sources);
@@ -336,46 +357,12 @@ async function loadSavedSession(filename, name) {
     window.BAA.skills?.clearSkill?.();
     await Promise.all([window.BAA.slash?.loadCommands?.(), window.BAA.skills?.loadSkills?.()]);
 
-    // 不再从历史文件恢复模型 — 前端选择与后端 session 均保持不变。
-
-    state.tokenState = {
-      promptTokens: 0,
-      totalInput: d.total_input || 0,
-      totalOutput: d.total_output || 0,
-      contextWindow: state.tokenState.contextWindow,
-    };
-    updateTokenBar();
-
-    for (const msg of d.history) {
-      if (msg.role === "user") {
-        appendMsg("user", msg.content);
-      } else if (msg.role === "assistant" && msg.content) {
-        const el = appendMsg("assistant", null);
-        const bubble = el.querySelector(".msg-bubble");
-        bubble.innerHTML = renderMd(msg.content);
-        if (msg.reasoning) {
-          window.BAA.chatStream.restoreReasoning(bubble, msg.reasoning);
-        }
-        for (const cid of msg.chart_ids || []) {
-          const wrap = window.BAA.chatStream.buildChartFrame(cid);
-          bubble.before(wrap);
-        }
-      }
-    }
-
-    sysMsg(t("sys.loaded", { name: d.name }));
-    toast(t("toast.loaded", { name: d.name }), "ok");
-    window.BAA.sidebar?.setSessionName?.(d.name || name, filename);
-
-    // Tell autosave to overwrite this exact file (not create a new one)
-    setLoadedName(d.name || name, filename);
   } catch (err) {
-    if (err && err.name === "AbortError") {
-      if (activeLoad && activeLoad.controller === controller) toast(t("toast.load_cancelled"));
-    } else {
-      toast(t("toast.load_failed", { error: String(err) }), "err");
+    if (err?.name !== "AbortError") {
+      toast(restored ? "对话已恢复，但数据源或扩展刷新失败。" : t("toast.load_failed", { error: String(err) }), "err");
     }
   } finally {
+    state.sessionSwitching = false;
     if (activeLoad && activeLoad.controller === controller) {
       hideLoadMask(timer);
       activeLoad = null;
@@ -426,7 +413,6 @@ async function submitRenameSession() {
   if (state.loadedSessionFilename === renameTarget.filename) {
     window.BAA.sidebar?.setSessionName?.(d.name, renameTarget.filename);
   }
-  setLoadedName(d.name, renameTarget.filename);
   renameTarget = null;
   await loadSavedList();
 }

@@ -3,8 +3,11 @@ import json
 import logging
 import os
 import re
+import tempfile
 from datetime import datetime
 from pathlib import Path
+from threading import RLock
+from uuid import uuid4
 
 from flask import Blueprint, request, jsonify
 
@@ -22,6 +25,25 @@ bp = Blueprint("saved_sessions", __name__)
 SAVE_DIR = content_data_path("outputs", "Session")
 
 SAVE_DIR.mkdir(parents=True, exist_ok=True)
+_SAVE_LOCK = RLock()
+
+
+def _write_session(path: Path, payload: dict) -> None:
+    """Publish only complete JSON; a failed write must leave the last copy intact."""
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", dir=path.parent,
+            suffix=".tmp", delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _is_cloud() -> bool:
@@ -55,8 +77,8 @@ def _visible_msg_count(history: list) -> int:
     """
     return sum(
         1 for m in history
-        if m.get("role") in ("user", "assistant")
-        and m.get("content")                       # has visible text content
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+        and isinstance(m.get("content"), str) and m["content"].strip()
         and not m.get("tool_calls")                # not an intermediate tool-call entry
     )
 
@@ -70,8 +92,10 @@ def _collect_chart_ids(history: list) -> list[str]:
     """
     ids: list[str] = []
     for msg in history:
-        for cid in (msg.get("chart_ids") or []):
-            if cid not in ids:
+        if not isinstance(msg.get("chart_ids"), list):
+            continue
+        for cid in msg["chart_ids"]:
+            if isinstance(cid, str) and cid not in ids:
                 ids.append(cid)
     return ids
 
@@ -79,7 +103,7 @@ def _collect_chart_ids(history: list) -> list[str]:
 def _normalize_reasoning_history(history: list) -> list:
     """Migrate legacy assistant messages that stored ``<think>`` in content."""
     for msg in history:
-        if msg.get("role") != "assistant" or not msg.get("content"):
+        if msg.get("role") != "assistant" or not isinstance(msg.get("content"), str):
             continue
         visible, embedded = split_reasoning_tags(msg["content"])
         if embedded:
@@ -90,30 +114,69 @@ def _normalize_reasoning_history(history: list) -> list:
 
 
 def _repair_message_chain(history: list) -> tuple[list, int]:
-    """Drop the tail after the first assistant tool_call without full results.
-
-    A crash mid-turn can persist an assistant message whose tool_calls never
-    received their role=tool results; replaying that to the model produces a
-    dangling-call API error. Returns (repaired history, messages dropped).
-    """
+    """Discard incomplete tool exchanges, never the later conversation."""
+    repaired = []
     index = 0
     while index < len(history):
         msg = history[index] if isinstance(history[index], dict) else {}
         calls = msg.get("tool_calls") or []
         if msg.get("role") == "assistant" and calls:
-            pending = {
-                str(call.get("id") or "") for call in calls if isinstance(call, dict)
-            }
+            pending = {str(call["id"]) for call in calls if isinstance(call, dict) and call.get("id")}
+            complete_ids = len(pending) == len(calls)
+            results = []
             cursor = index + 1
             while cursor < len(history) and history[cursor].get("role") == "tool":
-                pending.discard(str(history[cursor].get("tool_call_id") or ""))
+                call_id = str(history[cursor].get("tool_call_id") or "")
+                if call_id in pending:
+                    pending.remove(call_id)
+                    results.append(history[cursor])
                 cursor += 1
-            if pending:
-                return history[:index], len(history) - index
+            if complete_ids and not pending:
+                repaired.append(msg)
+                repaired.extend(results)
             index = cursor
         else:
+            # A result without a preceding call is not valid model history.
+            if msg.get("role") != "tool":
+                repaired.append(msg)
             index += 1
-    return history, 0
+    return repaired, len(history) - len(repaired)
+
+
+def _turn_active(sess) -> bool:
+    # A refreshed or second tab can be idle while the SSE producer is still
+    # appending to this SID. Never replace its history under a running turn.
+    runner = getattr(sess, "_job_runner", None)
+    return runner is not None and any(
+        job.get("type") == "conversation_analysis"
+        for job in runner.list_jobs(active_only=True, top_level_only=True)
+    )
+
+
+def _prepare_history(data: dict) -> tuple[list, int]:
+    history = data.get("history") if isinstance(data, dict) else None
+    if not isinstance(history, list) or any(not isinstance(msg, dict) for msg in history):
+        raise ValueError("对话消息格式无效")
+    if any(not isinstance(data.get(key) or {}, dict)
+           for key in ("data_source", "workspace", "recovery_state")):
+        raise ValueError("对话恢复状态格式无效")
+    # Some legacy tool results contain structured JSON rather than text.
+    for msg in history:
+        if msg.get("role") == "tool" and not isinstance(msg.get("content"), str):
+            msg["content"] = json.dumps(msg.get("content"), ensure_ascii=False)
+    history, dropped = _repair_message_chain(_normalize_reasoning_history(history))
+    if not _visible_msg_count(history):
+        raise ValueError("该存档没有可恢复的对话消息")
+    return history, dropped
+
+
+def _install_history(sess, history: list, data: dict) -> None:
+    # Commit only after parsing and restoring dependencies. Keep the SID for
+    # jobs, workspace and model; never turn the source file into a write target.
+    with _SAVE_LOCK:
+        sess.autosave_filename = ""
+        sess.autosave_name = str(data.get("name") or "")
+        sess.history = history
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -132,6 +195,20 @@ def _ds_info(sess) -> dict | None:
     info: dict = {"display_name": ds.name, "ds_type": type(ds).__name__}
     if isinstance(ds, (ExcelDataSource, CSVDataSource)):
         info["file_path"] = ds.file_path
+    # The compatibility property above exposes just the first active source.
+    # Never include connection credentials or remote connectors in chat saves.
+    from .auth import is_desktop_client, run_mode
+    if is_desktop_client() and run_mode() == "local":
+        from data.sources.dataset import DatasetDataSource
+        from .datasource import _serialize_source
+        files = []
+        for entry in sess._active_entries():
+            if isinstance(entry['source'], (ExcelDataSource, CSVDataSource, DatasetDataSource)):
+                saved = _serialize_source(entry, {entry['id']})
+                if saved:
+                    files.append(saved)
+        if files:
+            info['active_files'] = files
     return info
 
 
@@ -181,32 +258,60 @@ def _recovery_state(sess) -> dict:
     }
 
 
+def save_autosave(sess, name: str = "") -> dict:
+    """Only replace a file bound to this live conversation, never a caller's target_file."""
+    if _is_cloud():
+        return {"ok": False, "reason": "browser_local_required", "local_only": True}
+    with _SAVE_LOCK:
+        if not sess or not _visible_msg_count(sess.history):
+            return {"ok": False, "reason": "empty"}
+        sid = sess.session_id
+        save_dir = _scoped_save_dir()
+        stem = f"autosave_{_safe_stem(sid)}"
+        path = save_dir / (sess.autosave_filename or f"{stem}.json")
+        # A SID may have been revived for job history only, or reused to load
+        # another conversation. Do not truncate the previous branch on disk.
+        if not sess.autosave_filename and path.exists():
+            path = save_dir / f"{stem}_{uuid4().hex}.json"
+        payload = _browser_snapshot_payload(sess, sid, name or sess.autosave_name, autosave=True)
+        _write_session(path, payload)
+        sess.autosave_filename = path.name
+        register_session_file(path, session_id=sid, autosave=True)
+        return {"ok": True, "saved_at": payload["saved_at"], "filename": path.name}
+
+
 def sync_autosave_after_rewind(sess) -> None:
     """Replace stale future autosave content after conversation time travel."""
     if _is_cloud():
-        # Managed Web conversations are persisted by the browser (IndexedDB),
-        # never into the Railway volume. The next frontend autosave refreshes
-        # the browser-local snapshot.
         return
-    save_dir = _scoped_save_dir()
-    path = save_dir / f"autosave_{sess.session_id}.json"
     if not sess.history:
-        path.unlink(missing_ok=True)
+        if sess.autosave_filename:
+            (_scoped_save_dir() / sess.autosave_filename).unlink(missing_ok=True)
         return
-    payload = {
-        "name": f"自动保存_{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-        "saved_at": datetime.now().isoformat(timespec="seconds"),
-        "autosave": True,
-        "session_id": sess.session_id,
-        "model_provider": sess.model_provider,
-        "history": sess.history,
-        "total_input_tokens": sess.total_input_tokens,
-        "total_output_tokens": sess.total_output_tokens,
-        "data_source": _ds_info(sess),
-        "workspace": _workspace_info(sess.session_id),
-        "recovery_state": _recovery_state(sess),
-    }
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    save_autosave(sess)
+
+
+def _restore_files(sess, info: dict | None) -> int:
+    """Restore active local files in the same order used by srcN__ table names."""
+    from .auth import is_desktop_client, run_mode
+    files = (info or {}).get('active_files')
+    if not (is_desktop_client() and run_mode() == 'local' and isinstance(files, list) and files):
+        sess.data_source = _restore_ds(info)
+        return 0
+
+    from .datasource import _restore_source
+    missing = 0
+    for item in files:
+        if not isinstance(item, dict) or item.get('kind') not in ('csv', 'excel', 'dataset'):
+            continue
+        try:
+            source = _restore_source(item, sid=sess.session_id)
+        except Exception as exc:
+            missing += 1
+            log.warning('[session] saved file unavailable: %s', type(exc).__name__)
+            continue
+        sess.add_source(source)
+    return missing
 
 
 def _restore_ds(info: dict):
@@ -275,7 +380,23 @@ def _session_file(filename: str) -> Path:
 def list_sessions():
     if _is_cloud():
         return jsonify([])
-    return jsonify(_list_files())
+    files = _list_files()
+    # The packaged WebView usually starts on a different loopback port, so
+    # localStorage may not contain the previous SID. This is only a hint for
+    # an explicit restore prompt, never permission to load a conversation.
+    if "recovery_sid" in request.args:
+        from .auth import is_desktop_client, run_mode
+        if is_desktop_client() and run_mode() == "local":
+            prior_sid = request.args["recovery_sid"]
+            candidate = max(
+                (item for item in files if item["is_autosave"] and item["msg_count"]),
+                key=lambda item: (bool(prior_sid and item["session_id"] == prior_sid),
+                                  str(item["saved_at"])),
+                default=None,
+            )
+            if candidate:
+                candidate["offer_restore"] = True
+    return jsonify(files)
 
 
 def _browser_snapshot_payload(sess, sid: str, name: str = "", *, autosave: bool = False) -> dict:
@@ -331,7 +452,7 @@ def snapshot_session(sid: str):
     sess = session_manager.get(sid)
     if not sess:
         return jsonify({"error": "会话不存在"}), 404
-    if not sess.history:
+    if not _visible_msg_count(sess.history):
         return jsonify({"error": "对话为空，无需保存"}), 400
     body = request.get_json(silent=True) or {}
     payload = _browser_snapshot_payload(
@@ -354,11 +475,11 @@ def restore_local_session(sid: str):
         return jsonify({"error": "本地对话快照格式无效"}), 400
     if len(payload["history"]) > 5000:
         return jsonify({"error": "本地对话消息数量超过恢复上限"}), 400
-    if any(not isinstance(message, dict) for message in payload["history"]):
-        return jsonify({"error": "本地对话消息格式无效"}), 400
+    try:
+        history, dropped_msgs = _prepare_history(payload)
+    except (ValueError, TypeError, AttributeError):
+        return jsonify({"error": "本地对话消息格式无效或没有可恢复的消息"}), 400
     recovery = payload.get("recovery_state") or {}
-    if not isinstance(recovery, dict):
-        return jsonify({"error": "本地对话恢复状态格式无效"}), 400
 
     def _safe_token_count(value) -> int:
         try:
@@ -367,6 +488,8 @@ def restore_local_session(sid: str):
             return 0
 
     sess = session_manager.get_or_create(sid)
+    if _turn_active(sess):
+        return jsonify({"error": "当前回合仍在执行，请稍后再恢复对话。"}), 409
     if _is_cloud():
         from .auth import current_user
         auth_user = current_user()
@@ -381,14 +504,12 @@ def restore_local_session(sid: str):
     except Exception:
         log.debug("[session] local restore workspace unmount skipped sid=%s", sid)
 
-    sess.history = _normalize_reasoning_history(payload.get("history", []))
-    sess.history, dropped_msgs = _repair_message_chain(sess.history)
     sess.total_input_tokens = _safe_token_count(payload.get("total_input_tokens"))
     sess.total_output_tokens = _safe_token_count(payload.get("total_output_tokens"))
     sess.last_prompt_tokens = 0
-    sess.chart_ids = _collect_chart_ids(sess.history)
+    sess.chart_ids = _collect_chart_ids(history)
     sess.last_reasoning = next(
-        (m.get("reasoning", "") for m in reversed(sess.history)
+        (m.get("reasoning", "") for m in reversed(history)
          if isinstance(m, dict) and m.get("role") == "assistant" and m.get("reasoning")),
         "",
     )
@@ -417,6 +538,7 @@ def restore_local_session(sid: str):
     if not body.get("keep_provider"):
         sess.model_provider = str(payload.get("model_provider") or "")
 
+    _install_history(sess, history, payload)
     log.info(
         "[session] restored browser-local snapshot sid=%s msg_count=%d repaired=%d",
         sid, _visible_msg_count(sess.history), dropped_msgs,
@@ -443,56 +565,9 @@ def restore_local_session(sid: str):
 @bp.post("/api/session/<sid>/autosave")
 @require_session_ownership
 def autosave_session(sid: str):
-    """Silent auto-save — overwrites a single per-session autosave file.
-
-    Unlike /save, this never returns an error for empty history (just skips)
-    and uses a fixed filename so old autosaves are replaced rather than
-    accumulated.
-    """
-    if _is_cloud():
-        return jsonify({"ok": False, "reason": "browser_local_required", "local_only": True})
-    sess = session_manager.get(sid)
-    if not sess or not sess.history:
-        return jsonify({"ok": False, "reason": "empty"})
-
-    body = request.json or {}
-    req_name     = body.get("name", "").strip()
-    target_file  = body.get("target_file", "").strip()   # filename to overwrite when loaded from a save
-
-    ts_label  = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    auto_name = req_name if req_name else f"自动保存_{ts_label}"
-
-    payload = {
-        "name":               auto_name,
-        "saved_at":           datetime.now().isoformat(timespec="seconds"),
-        "autosave":           True,
-        "session_id":         sid,
-        "model_provider":     sess.model_provider,
-        "history":            sess.history,
-        "total_input_tokens": sess.total_input_tokens,
-        "total_output_tokens":sess.total_output_tokens,
-        "data_source":        _ds_info(sess),
-        "workspace":          _workspace_info(sid),
-        "recovery_state":     _recovery_state(sess),
-    }
-
-    # If the user loaded from an existing file, overwrite that file directly
-    # so no new entry appears in the list.
-    # Otherwise fall back to the per-session autosave file.
-    save_dir = _scoped_save_dir()
-    if target_file:
-        safe = Path(target_file).name          # strip any path traversal
-        path = save_dir / safe
-        if not path.exists():                  # guard: don't create arbitrary files
-            path = save_dir / f"autosave_{sid}.json"
-    else:
-        path = save_dir / f"autosave_{sid}.json"
-
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    register_session_file(path, session_id=sid, autosave=True)
-    log.debug("[session] autosave  sid=%s  file=%s  msg_count=%d",
-              sid, path.name, _visible_msg_count(sess.history))
-    return jsonify({"ok": True, "saved_at": payload["saved_at"], "filename": path.name})
+    """Compatibility endpoint for clients that request a post-turn save."""
+    body = request.get_json(silent=True) or {}
+    return jsonify(save_autosave(session_manager.get(sid), str(body.get("name") or "").strip()))
 
 
 @bp.get("/api/session/<sid>/autosave")
@@ -502,7 +577,9 @@ def get_autosave(sid: str):
     if _is_cloud():
         return jsonify({"exists": False, "local_only": True})
     save_dir = _scoped_save_dir()
-    path = save_dir / f"autosave_{sid}.json"
+    sess = session_manager.get(sid)
+    filename = sess.autosave_filename if sess else ""
+    path = save_dir / (filename or f"autosave_{_safe_stem(sid)}.json")
     if not path.exists():
         return jsonify({"exists": False})
     try:
@@ -526,7 +603,7 @@ def save_session(sid: str):
     if not sess:
         log.warning("[session] save  sid=%s  error=session not found", sid)
         return jsonify({"error": "会话不存在"}), 404
-    if not sess.history:
+    if not _visible_msg_count(sess.history):
         return jsonify({"error": "对话为空，无需保存"}), 400
 
     name = (request.json or {}).get("name", "").strip()
@@ -550,7 +627,10 @@ def save_session(sid: str):
     ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
     save_dir = _scoped_save_dir()
     path = save_dir / f"{stem}_{ts}.json"
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _SAVE_LOCK:
+        if path.exists():
+            path = save_dir / f"{stem}_{ts}_{uuid4().hex}.json"
+        _write_session(path, payload)
     register_session_file(path, session_id=sid, autosave=False)
 
     log.info("[session] saved  sid=%s  name=%r  file=%s  msg_count=%d",
@@ -576,17 +656,21 @@ def load_session(sid: str):
     except Exception as exc:
         return jsonify({"error": f"读取失败: {exc}"}), 500
 
+    try:
+        history, dropped_msgs = _prepare_history(data)
+    except (ValueError, TypeError, AttributeError):
+        return jsonify({"error": "存档格式无效或没有可恢复的消息"}), 400
     sess = session_manager.get_or_create(sid)
-    sess.history              = _normalize_reasoning_history(data.get("history", []))
-    sess.history, dropped_msgs = _repair_message_chain(sess.history)
+    if _turn_active(sess):
+        return jsonify({"error": "当前回合仍在执行，请稍后再恢复对话。"}), 409
     if dropped_msgs:
         log.warning("[session] load repaired dangling tool calls  sid=%s  dropped=%d",
                     sid, dropped_msgs)
     # Oversized restored histories get the cheap rule-based trim now; the
     # per-turn semantic compaction pipeline handles the rest on first use.
     from agent.compaction import _estimate_history_tokens, trim_oversized_tool_results
-    if _estimate_history_tokens(sess.history) > 60_000:
-        sess.history, trimmed = trim_oversized_tool_results(sess.history)
+    if _estimate_history_tokens(history) > 60_000:
+        history, trimmed = trim_oversized_tool_results(history)
         if trimmed:
             log.info("[session] load trimmed %d oversized tool results  sid=%s",
                      trimmed, sid)
@@ -594,8 +678,10 @@ def load_session(sid: str):
     saved_at = str(data.get("saved_at") or "")
     sess.restored_saved_at = ""
     try:
-        if saved_at and (datetime.now() - datetime.fromisoformat(saved_at)).total_seconds() > 86_400:
-            sess.restored_saved_at = saved_at
+        if saved_at:
+            saved_time = datetime.fromisoformat(saved_at)
+            if (datetime.now(saved_time.tzinfo) - saved_time).total_seconds() > 86_400:
+                sess.restored_saved_at = saved_at
     except ValueError:
         pass
     keep_provider = (request.json or {}).get("keep_provider", False)
@@ -605,12 +691,12 @@ def load_session(sid: str):
     sess.total_output_tokens  = data.get("total_output_tokens", 0)
     sess.last_prompt_tokens   = 0
     sess.last_reasoning = next(
-        (m.get("reasoning", "") for m in reversed(sess.history)
+        (m.get("reasoning", "") for m in reversed(history)
          if m.get("role") == "assistant" and m.get("reasoning")),
         "",
     )
 
-    sess.chart_ids = _collect_chart_ids(sess.history)
+    sess.chart_ids = _collect_chart_ids(history)
 
     recovery = data.get("recovery_state") or {}
     sess.usage_breakdowns = [
@@ -695,10 +781,10 @@ def load_session(sid: str):
             workspace_lost = True
 
     ds_info = data.get("data_source")
-    ds = sess.data_source if workspace_restored else _restore_ds(ds_info)
-    if not workspace_restored:
-        sess.data_source = ds
+    missing_files = 0 if workspace_restored else _restore_files(sess, ds_info)
+    ds = sess.data_source
 
+    _install_history(sess, history, data)
     ds_status = "connected" if ds else ("lost" if ds_info or workspace_lost else "none")
     log.info("[session] loaded  sid=%s  file=%s  name=%r  msg_count=%d  ds=%s  "
              "in_tokens=%d  out_tokens=%d",
@@ -716,6 +802,7 @@ def load_session(sid: str):
         "ds_connected":    ds is not None,
         "ds_name":         ds.name if ds else (ds_info or {}).get("display_name", ""),
         "ds_lost":         ds is None and ds_info is not None,
+        "missing_files":   missing_files,
         "workspace_restored": workspace_restored,
         "workspace_lost": workspace_lost,
         "workspace_identity_mismatch": workspace_identity_mismatch,
@@ -737,10 +824,14 @@ def rename_session(filename: str):
         return jsonify({"error": "名称不能为空"}), 400
 
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        data["name"] = name
-        data["renamed_at"] = datetime.now().isoformat(timespec="seconds")
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        with _SAVE_LOCK:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data["name"] = name
+            data["renamed_at"] = datetime.now().isoformat(timespec="seconds")
+            _write_session(path, data)
+            sess = session_manager.get(data.get("session_id", ""))
+            if sess and sess.autosave_filename == path.name:
+                sess.autosave_name = name
     except Exception as exc:
         return jsonify({"error": f"重命名失败: {exc}"}), 500
 

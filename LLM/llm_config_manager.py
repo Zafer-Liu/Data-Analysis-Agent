@@ -11,7 +11,7 @@ import logging
 import math
 from pathlib import Path
 from typing import Dict, Optional, Any, List
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 from infrastructure.paths import runtime_config_path
 
 log = logging.getLogger(__name__)
@@ -718,21 +718,24 @@ class LLMConfigManager:
         input_price_per_million: Optional[float] = None,
         output_price_per_million: Optional[float] = None,
         price_configured: bool = False,
+        name: Optional[str] = None,
     ) -> tuple[bool, str]:
-        """更新已有自定义模型配置"""
+        """更新自定义模型；显示名可改，已有会话引用的 provider 不变。"""
         if provider not in self.configs:
             return False, f"配置 '{provider}' 不存在"
         cfg = self.configs[provider]
         if not cfg.is_custom:
             return False, "只能编辑自定义模型"
+        if name is not None and (not isinstance(name, str) or not name.strip()):
+            return False, "模型名称不能为空"
         if not base_url or not base_url.strip():
             return False, "API Base URL 不能为空"
         if not model_name or not model_name.strip():
             return False, "Model ID 不能为空"
-        # api_key 留空则保留旧值；本地地址则用占位符
+        # 只改名时保留原凭据；切换到本地地址时不带入其他端点的密钥。
         if api_key and api_key.strip():
             new_key = api_key.strip()
-        elif _is_local_base_url(base_url):
+        elif _is_local_base_url(base_url) and (base_url.strip() != cfg.base_url or not cfg.api_key):
             new_key = LOCAL_KEY_PLACEHOLDER
         else:
             new_key = cfg.api_key
@@ -742,15 +745,12 @@ class LLMConfigManager:
                 cfg.input_price_per_million, cfg.output_price_per_million,
             )
         )
-        old = self.configs[provider]
-        self.configs[provider] = LLMConfig(
-            provider=provider,
+        self.configs[provider] = replace(
+            cfg,
             api_key=new_key,
             base_url=base_url.strip(),
             model=model_name.strip(),
-            name=cfg.name,                   # 保留原有供应商显示名称
-            enabled=cfg.enabled,
-            is_custom=True,
+            name=cfg.name if name is None else name.strip(),
             context_window=context_window,
             max_output_tokens=max_output_tokens,
             enable_thinking=enable_thinking,
@@ -760,7 +760,7 @@ class LLMConfigManager:
         )
         if self.save_configs():
             return True, "配置已更新"
-        self.configs[provider] = old
+        self.configs[provider] = cfg
         return False, "保存失败"
 
     def delete_config(self, provider: str) -> tuple[bool, str]:
@@ -786,7 +786,8 @@ class LLMConfigManager:
         return [
             {
                 "provider": provider,
-                "name": config.model,
+                "name": config.name or config.model or provider,
+                "model": config.model,
                 "base_url": config.base_url,
                 "enabled": config.enabled
             }
@@ -825,6 +826,7 @@ class LLMConfigManager:
                 "context_window": config.context_window,
                 "max_output_tokens": config.max_output_tokens,
                 "enable_thinking": config.enable_thinking,
+                "thinking_budget": config.thinking_budget,
                 "supports_prompt_cache": config.supports_prompt_cache,
                 "prompt_cache_mode": config.prompt_cache_mode,
                 "prompt_cache_retention": config.prompt_cache_retention,

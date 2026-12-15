@@ -235,10 +235,9 @@ class DatasetDataSource(DataSource):
         self._conn = _new_conn(trusted_snapshot_paths=(
             self.handle.root / entry["relative_path"] for entry in self.manifest["files"]
             if entry["format"] == "parquet"
-        ))
+        ), spill_directory=self._temp.name)
         self._conn.execute(f"SET threads={self.budget.threads}")
         self._conn.execute(f"SET memory_limit='{self.budget.duckdb_memory_bytes}B'")
-        self._conn.execute("SET temp_directory = ?", [self._temp.name])
         self._conn.execute(f"SET max_temp_directory_size='{self.budget.temp_bytes}B'")
         self.last_scan = {}
         self._last_error_code = ""

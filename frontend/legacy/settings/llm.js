@@ -114,7 +114,11 @@ function loadLlmData() {
     fetch("/api/models").then(function (r) { return r.json(); }),
     fetch("/api/models/defaults").then(function (r) { return r.json(); }),
   ]).then(function (results) {
-    state.modelConfigs = results[0];
+    if (window.BAA?.models?.syncConfiguredModels) {
+      window.BAA.models.syncConfiguredModels(results[0]);
+    } else {
+      state.modelConfigs = results[0];
+    }
     uiState.modelDefaults = results[1];
     return results;
   });
@@ -132,7 +136,7 @@ function _llmEditCustom(key) {
   if (!cfg) return;
   uiState._llmEditingKey = key;
   uiState._llmForm = {
-    name: cfg.name || "", url: cfg.base_url || "", model: cfg.model || "", key: "",
+    name: cfg.name || cfg.model || key, url: cfg.base_url || "", model: cfg.model || "", key: "",
     ctx: cfg.context_window != null ? String(cfg.context_window) : "",
     output: cfg.max_output_tokens != null ? String(cfg.max_output_tokens) : "",
     inputPrice: cfg.input_price_per_million != null ? String(cfg.input_price_per_million) : "",
@@ -332,12 +336,13 @@ function _llmPfRow(labelText, inputEl) {
  }
 
 function _llmCustomItem(c) {
+  var label = c.name || c.model || c.key;
   return Vue.h("div", { class: "custom-item" }, [
-    Vue.h("span", { class: "ci-name" }, c.name || c.model || c.key),
+    Vue.h("span", { class: "ci-name" }, label),
     Vue.h("span", { class: "ci-model" }, c.model || c.baseUrl || ""),
     Vue.h("button", { class: "btn-sm btn-sm-ghost", onClick: function () { _llmTestModel(c.key); } }, "测试"),
     Vue.h("button", { class: "btn-sm btn-sm-ghost", onClick: function () { _llmEditCustom(c.key); } }, "编辑"),
-    Vue.h("button", { class: "btn-sm btn-sm-danger", onClick: function () { _llmDeleteCustom(c.key); } }, "删除"),
+    Vue.h("button", { class: "btn-sm btn-sm-danger", onClick: function () { _llmDeleteCustom(c.key, label); } }, "删除"),
   ]);
 }
 
@@ -445,13 +450,13 @@ function _llmTestModel(key) {
     });
 }
 
-function _llmDeleteCustom(key) {
+function _llmDeleteCustom(key, label) {
   if (!window.BAA.ui || !window.BAA.ui.confirm) {
     fetch("/api/models/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider: key }) })
       .then(function () { return loadLlmData(); }).then(draw);
     return;
   }
-  window.BAA.ui.confirm({ title: "确认", message: "删除自定义模型 " + key + "？此操作不可恢复。", danger: true })
+  window.BAA.ui.confirm({ title: "确认", message: "删除自定义模型 " + label + "？此操作不可恢复。", danger: true })
     .then(function (ok) {
       if (!ok) return;
       return fetch("/api/models/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider: key }) })
@@ -469,38 +474,26 @@ function _llmSubmitForm() {
   var outputPriceRaw = (f.outputPrice || "").trim();
   uiState._llmFormMsg = { err: "", ok: "" };
 
-  if (editingKey) {
-    var body = { provider: editingKey, base_url: f.url.trim(), model_name: f.model.trim(), api_key: f.key.trim(), enable_thinking: f.think, thinking_budget: budgetRaw ? parseInt(budgetRaw) : 8000 };
-    if (ctxRaw) body.context_window = parseInt(ctxRaw);
-    if (outRaw) body.max_output_tokens = parseInt(outRaw);
-    body.input_price_per_million = inputPriceRaw === "" ? null : Number(inputPriceRaw);
-    body.output_price_per_million = outputPriceRaw === "" ? null : Number(outputPriceRaw);
-    fetch("/api/models/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        if (d.error) { uiState._llmFormMsg = { err: d.error, ok: "" }; draw(); return; }
-        uiState._llmFormMsg = { err: "", ok: d.message || "保存成功" };
-        uiState._llmEditingKey = null;
-        loadLlmData().then(function () { draw(); });
-        setTimeout(function () { uiState._llmFormOpen = false; draw(); }, 1200);
-      });
-    return;
-  }
-
   var data = { name: f.name.trim(), base_url: f.url.trim(), model_name: f.model.trim(), api_key: f.key.trim(), enable_thinking: f.think, thinking_budget: budgetRaw ? parseInt(budgetRaw) : 8000 };
+  if (editingKey) data.provider = editingKey;
   if (ctxRaw) data.context_window = parseInt(ctxRaw);
   if (outRaw) data.max_output_tokens = parseInt(outRaw);
-  if (inputPriceRaw || outputPriceRaw) {
+  if (editingKey || inputPriceRaw || outputPriceRaw) {
     data.input_price_per_million = inputPriceRaw === "" ? null : Number(inputPriceRaw);
     data.output_price_per_million = outputPriceRaw === "" ? null : Number(outputPriceRaw);
   }
-  fetch("/api/models/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) })
+  fetch(editingKey ? "/api/models/update" : "/api/models/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) })
     .then(function (r) { return r.json(); })
     .then(function (d) {
-      if (d.error) { uiState._llmFormMsg = { err: d.error, ok: "" }; draw(); return; }
-      uiState._llmFormMsg = { err: "", ok: d.message || "添加成功" };
-      loadLlmData().then(function () { draw(); });
-      setTimeout(function () { uiState._llmFormOpen = false; draw(); }, 1200);
+      if (d.ok) loadLlmData().then(draw);
+      if (uiState._llmForm !== f) return;
+      if (!d.ok) { uiState._llmFormMsg = { err: d.error || "保存失败", ok: "" }; draw(); return; }
+      uiState._llmFormMsg = { err: "", ok: d.message || (editingKey ? "保存成功" : "添加成功") };
+      setTimeout(function () {
+        if (uiState._llmForm !== f || !uiState._llmFormMsg.ok) return;
+        _llmToggleForm();
+        draw();
+      }, 1200);
     });
 }
 

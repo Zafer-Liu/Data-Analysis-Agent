@@ -160,7 +160,19 @@ import { getUiIsland } from "../core/ui-registry.js";
         is_hosted: true,
         has_api_key: true,
       }]));
-    const models = { ...hostedModels, ...configuredModels };
+    _applyModels({ ...hostedModels, ...configuredModels }, _firstLoad ? catalog : null);
+    if (!MODEL_PICKER.loadError || Object.keys(state.modelConfigs).length) _firstLoad = false;
+  }
+
+  // 设置页只重新获取个人配置。保留平台目录和当前选择，不触发模型切换。
+  function syncConfiguredModels(configuredModels) {
+    const hostedModels = Object.fromEntries(
+      Object.entries(state.modelConfigs || {}).filter(([, cfg]) => cfg?.is_hosted)
+    );
+    _applyModels({ ...hostedModels, ...configuredModels });
+  }
+
+  function _applyModels(models, initialCatalog) {
     state.modelConfigs = models;
     const selectors = _modelSelectors();
     const prevValue = selectors.map(select => select.value).find(Boolean) || "";
@@ -178,18 +190,17 @@ import { getUiIsland } from "../core/ui-registry.js";
     const primary = $("model-sel");
     if (prevValue && primary && [...primary.options].some(o => o.value === prevValue)) {
       _syncModelSelectors(prevValue);
-    } else if (_firstLoad && primary && primary.options.length > 1) {
+    } else if (initialCatalog && primary && primary.options.length > 1) {
       // 仅首次加载且之前没有选中值时，才自动选第一个并通知后端
       const defaultValue = [...primary.options]
-        .find(option => option.value === catalog.default_model_id)?.value
+        .find(option => option.value === initialCatalog.default_model_id)?.value
         || primary.options[1].value;
       _syncModelSelectors(defaultValue);
       onModelChange(defaultValue);
     } else {
+      // 后续刷新时若 prevValue 已不存在（模型被删除），保持空选择，不强制切换
       _syncModelSelectors(primary?.value || "");
     }
-    // 后续刷新时若 prevValue 已不存在（模型被删除），保持空选择，不强制切换
-    if (!MODEL_PICKER.loadError || Object.keys(models).length) _firstLoad = false;
   }
 
   async function onModelChange(value) {
@@ -521,6 +532,7 @@ import { getUiIsland } from "../core/ui-registry.js";
     const defaults = await defR.json();
     renderBuiltinProviders(configs, defaults);
     renderCustomList(configs);
+    return configs;
   }
 
   function renderBuiltinProviders(configs, defaults) {
@@ -595,36 +607,8 @@ import { getUiIsland } from "../core/ui-registry.js";
     const outputPriceRaw = f.outputPrice.trim();
     (vs ? vs.setFormMsg : _setMsg)("", "");
 
-    if (f.editingKey) {
-      const body = {
-        provider:        f.editingKey,
-        base_url:        f.url.trim(),
-        model_name:      f.model.trim(),
-        api_key:         f.key.trim(),
-        enable_thinking: f.think,
-        thinking_budget: budgetRaw ? parseInt(budgetRaw) : 8000,
-        ...(ctxRaw ? { context_window:    parseInt(ctxRaw) } : {}),
-        ...(outRaw ? { max_output_tokens: parseInt(outRaw) } : {}),
-        input_price_per_million: inputPriceRaw === "" ? null : Number(inputPriceRaw),
-        output_price_per_million: outputPriceRaw === "" ? null : Number(outputPriceRaw),
-      };
-      const r = await fetch("/api/models/update", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const d = await r.json();
-      if (d.error) {
-        (vs ? vs.setFormMsg : _setMsg)(d.error, "");
-      } else {
-        (vs ? vs.setFormMsg : _setMsg)("", d.message || t('settings.save_ok'));
-        state._editingCustomProvider = null;
-        await Promise.all([loadModels(), loadBuiltinProviders()]);
-        setTimeout(() => { vs ? vs.closeForm() : _closeForm(); }, 1200);
-      }
-      return;
-    }
-
     const data = {
+      ...(f.editingKey ? { provider: f.editingKey } : {}),
       name:            f.name.trim(),
       base_url:        f.url.trim(),
       model_name:      f.model.trim(),
@@ -633,23 +617,31 @@ import { getUiIsland } from "../core/ui-registry.js";
       thinking_budget: budgetRaw ? parseInt(budgetRaw) : 8000,
       ...(ctxRaw ? { context_window:    parseInt(ctxRaw) } : {}),
       ...(outRaw ? { max_output_tokens: parseInt(outRaw) } : {}),
-      ...(inputPriceRaw || outputPriceRaw ? {
+      ...(f.editingKey || inputPriceRaw || outputPriceRaw ? {
         input_price_per_million: inputPriceRaw === "" ? null : Number(inputPriceRaw),
         output_price_per_million: outputPriceRaw === "" ? null : Number(outputPriceRaw),
       } : {}),
     };
-    const r = await fetch("/api/models/add", {
+    const r = await fetch(f.editingKey ? "/api/models/update" : "/api/models/add", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
     const d = await r.json();
-    if (d.error) {
-      (vs ? vs.setFormMsg : _setMsg)(d.error, "");
-    } else {
-      (vs ? vs.setFormMsg : _setMsg)("", d.message);
-      await Promise.all([loadModels(), loadBuiltinProviders()]);
-      setTimeout(() => { vs ? vs.closeForm() : _closeForm(); }, 1200);
+    // A late response for A must not reset or close the form now editing B.
+    const sameForm = () => {
+      const current = vs?.isAvailable() ? vs.getFormValues() : _domValues();
+      return current.editingKey === f.editingKey && current.name === f.name;
+    };
+    if (!r.ok || !d.ok) {
+      if (sameForm()) (vs ? vs.setFormMsg : _setMsg)(d.error || t('update.fail'), "");
+      return;
     }
+    if (sameForm()) {
+      (vs ? vs.setFormMsg : _setMsg)("", d.message || t('settings.save_ok'));
+      state._editingCustomProvider = null;
+      setTimeout(() => { if (sameForm()) vs ? vs.closeForm() : _closeForm(); }, 1200);
+    }
+    syncConfiguredModels(await loadBuiltinProviders());
   }
 
   function toggleAddCustom() {
@@ -814,7 +806,7 @@ import { getUiIsland } from "../core/ui-registry.js";
   window.addEventListener("scroll", onModelPickerScroll, true);
 
 export const models = Object.freeze({
-    loadModels, onModelChange, loadBuiltinProviders, renderBuiltinProviders, renderCustomList,
+    loadModels, syncConfiguredModels, onModelChange, loadBuiltinProviders, renderBuiltinProviders, renderCustomList,
     editCustomModel, addCustomModel, toggleAddCustom, saveBuiltin, clearBuiltin, deleteCustom,
     toggleThinkBudget, testModel, openModelPicker, closeModelPicker, renderModelPicker,
     selectModel, refreshModelPickerLabels,

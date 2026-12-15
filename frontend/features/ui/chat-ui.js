@@ -177,8 +177,12 @@ export function mountChatUi() {
     return true;
   }
 
-  function _render() {
+  function _renderShells() {
     render(h("div", { class: "chat-vue-list" }, messages.map(_messageNode)), root);
+  }
+
+  function _render() {
+    _renderShells();
     messages.forEach(_renderToolsFor);
     messages.forEach(_renderJobsFor);
     messages.forEach(_renderChartsFor);
@@ -980,7 +984,7 @@ export function mountChatUi() {
     return true;
   }
 
-  function appendMsg(role, text, options = {}) {
+  function _pushMessage(role, text, options = {}) {
     const id = `m${++seq}`;
     messages.push({
       id,
@@ -1005,14 +1009,32 @@ export function mountChatUi() {
       lastRenderTime: 0,
       textStarted: false,
     });
-    _render();
-    const el = _find(id);
+    return id;
+  }
+
+  function _fillMessage(el, text) {
     const bubble = el && el.querySelector(".msg-bubble");
     if (bubble && text !== null) {
       bubble.innerHTML = renderMd(text);
       _bindImages(bubble);
     }
     return el;
+  }
+
+  function appendMsg(role, text, options = {}) {
+    const id = _pushMessage(role, text, options);
+    _render();
+    return _fillMessage(_find(id), text);
+  }
+
+  function appendHistory(history) {
+    // Mount all empty shells in one Vue pass. Re-rendering every previous
+    // message (and its tools, jobs, charts and cards) per row stalls the UI.
+    const start = messages.length;
+    for (const msg of history) _pushMessage(msg.role, msg.content, { variant: "restored" });
+    _renderShells();
+    const nodes = root.firstElementChild.children;
+    return history.map((msg, index) => _fillMessage(nodes[start + index], msg.content));
   }
 
   function sysMsg(text) {
@@ -1705,6 +1727,7 @@ export function mountChatUi() {
 
   registerUiIsland("chat", {
     appendMsg,
+    appendHistory,
     sysMsg,
     clear,
     countMessages,

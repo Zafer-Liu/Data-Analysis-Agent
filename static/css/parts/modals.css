@@ -236,13 +236,16 @@
 .overlay {
   position: fixed; inset: 0;
   background: radial-gradient(circle at 50% 40%, rgba(59, 130, 246, .08) 0%, rgba(15, 23, 42, .5) 60%);
-  backdrop-filter: blur(6px);
   z-index: 100; display: flex; align-items: center; justify-content: center;
-  opacity: 0; pointer-events: none;
-  transition: opacity .25s cubic-bezier(.2, .8, .2, 1),
-              backdrop-filter .25s cubic-bezier(.2, .8, .2, 1);
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transition: opacity .25s cubic-bezier(.2, .8, .2, 1), visibility 0s linear .25s;
 }
-.overlay.open { opacity: 1; pointer-events: all; }
+/* Only the open dialog needs a full-viewport backdrop on resize/repaint. */
+.overlay.open {
+  opacity: 1; visibility: visible; pointer-events: all;
+  backdrop-filter: blur(6px);
+  transition-delay: 0s;
+}
 [data-theme="dark"] .overlay {
   background: radial-gradient(circle at 50% 40%, rgba(96, 165, 250, .06) 0%, rgba(0, 0, 0, .65) 60%);
 }

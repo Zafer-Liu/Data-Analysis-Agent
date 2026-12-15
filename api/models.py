@@ -43,7 +43,9 @@ def list_models():
         # Managed deployment credentials are platform secrets, not personal
         # models. Cloud clients receive hosted entries only via /catalog.
         return jsonify({})
-    return jsonify(config_manager.list_configs())
+    response = jsonify(config_manager.list_configs())
+    response.cache_control.no_store = True
+    return response
 
 
 @bp.get("/api/models/catalog")
@@ -567,6 +569,7 @@ def update_model():
         input_price, output_price, price_configured = _price_payload(d)
         ok, msg = config_manager.update_custom_model(
             provider=d.get("provider", "").strip(),
+            name=d.get("name"),
             base_url=d.get("base_url", ""),
             model_name=d.get("model_name", ""),
             api_key=d.get("api_key", ""),

@@ -78,7 +78,11 @@ export function mountSettingsUi() {
   function _renderForm() {
     root3.classList.toggle("show", state.formOpen);
 
-    if (!state.formOpen) return;
+    if (!state.formOpen) {
+      const key = document.getElementById("ac-key");
+      if (key) key.value = "";
+      return;
+    }
 
     // 同步 reactive state → 静态 input 元素（模板中已有 id="ac-*" 的元素）
     const _v = (id) => {
@@ -103,9 +107,13 @@ export function mountSettingsUi() {
     const budgetRow = _v("ac-budget-row");
     if (budgetRow) budgetRow.classList.toggle("hidden", !state.form.think);
 
-    // 消息
-    const errEl = _v("ac-err");
-    const okEl  = _v("ac-ok");
+    _renderFormMsg();
+  }
+
+  // 编辑中的值保存在静态输入框，更新提示不能用打开表单时的旧值回填。
+  function _renderFormMsg() {
+    const errEl = document.getElementById("ac-err");
+    const okEl  = document.getElementById("ac-ok");
     if (errEl) errEl.textContent = state.formMsg.err;
     if (okEl)  okEl.textContent  = state.formMsg.ok;
   }
@@ -364,7 +372,7 @@ export function mountSettingsUi() {
     if (editingKey && cfg) {
       // 编辑模式：用完整 cfg 预填
       state.form = {
-        name: cfg.name || "",
+        name: cfg.name || cfg.model || editingKey,
         url: cfg.base_url || "",
         model: cfg.model || "",
         key: "",
@@ -412,7 +420,7 @@ export function mountSettingsUi() {
 
   function setFormMsg(err, ok) {
     state.formMsg = { err: err || "", ok: ok || "" };
-    _renderForm();
+    _renderFormMsg();
   }
 
   function getFormValues() {

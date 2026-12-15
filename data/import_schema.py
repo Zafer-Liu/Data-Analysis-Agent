@@ -76,30 +76,55 @@ def to_arrow_schema(policy):
     return pa.schema([pa.field(c["name"], arrow_type(c["type"]), nullable=c.get("nullable", True)) for c in policy["columns"]])
 
 
-def _infer(values, name, nulls):
-    """Only unambiguous scalar numerics; IDs, dates and NA categories stay text."""
-    if re.search(r"(?:^|_)(?:id|code|zip|postal|phone|account)(?:$|_)", name, re.I):
-        return "string"
-    values = [str(v) for v in values if v is not None and str(v) not in nulls]
-    if not values:
-        return "string"
-    if any(re.fullmatch(r"[+-]?0\d+", v) for v in values):
-        return "string"
-    if all(re.fullmatch(r"[+-]?\d+", v) for v in values):
-        if all(-(2**63) <= int(v) < 2**63 for v in values):
-            return "int64"
-        return "string"
-    if all(re.fullmatch(r"[+-]?(?:\d+\.\d*|\d*\.\d+|\d+)", v) for v in values):
-        parsed = [decimal.Decimal(v) for v in values]
-        scale = max(max(0, -v.as_tuple().exponent) for v in parsed)
-        whole = max(max(0, v.adjusted() + 1) for v in parsed)
-        precision = max(1, whole + scale)
-        if precision <= 38:
-            return f"decimal128({precision}, {scale})"
-    return "string"
+_INTEGER = re.compile(r"[+-]?\d+")
+_DECIMAL = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 
 
-def freeze_schema(names, *, requested=None, samples=None, native_schema=None, infer=True):
+class _NumericProfile:
+    """The sample chooses the column kind; later numbers can widen it before writing."""
+    def __init__(self, nulls):
+        self.nulls = set(nulls)
+        self.whole = 0
+        self.scale = None  # No decimal or exponent seen yet.
+        self.fits_int64 = True
+        self.text = False
+
+    def observe(self, value, *, sampled=False):
+        if self.text or value is None:
+            return
+        text = str(value)
+        if text in self.nulls:
+            return
+        if _INTEGER.fullmatch(text):
+            digits = text.lstrip('+-')
+            if len(digits) > 1 and digits.startswith('0'):
+                self.text = True  # Never strip leading zeros from identifiers.
+                return
+            self.whole = max(self.whole, len(digits))
+            if len(digits) > 19 or (len(digits) == 19 and not -(2**63) <= int(text) < 2**63):
+                self.fits_int64 = False
+        elif _DECIMAL.fullmatch(text):
+            try:
+                number = decimal.Decimal(text)
+            except decimal.InvalidOperation:
+                self.text = True
+                return
+            self.whole = max(self.whole, number.adjusted() + 1)
+            self.scale = max(self.scale or 0, -number.as_tuple().exponent)
+        elif sampled:
+            self.text = True
+        # Non-numeric values after sampling still go through the bad-row policy.
+
+    @property
+    def dtype(self):
+        if self.text or self.whole + (self.scale or 0) > 38:
+            return 'string'
+        if self.scale is None:
+            return 'int64' if self.whole and self.fits_int64 else 'string'
+        return f'decimal128({max(1, self.whole + self.scale)}, {self.scale})'
+
+
+def freeze_schema(names, *, requested=None, samples=None, native_schema=None, infer=True, remaining_rows=None):
     """Freeze names, null/date/identifier/decimal/timezone and corrupt-row policy."""
     requested = dict(requested or {})
     original = [str(n) for n in names]
@@ -124,6 +149,7 @@ def freeze_schema(names, *, requested=None, samples=None, native_schema=None, in
     if max_bad < 0 or max_bad > 1_000_000 or (bad == "skip" and max_bad == 0):
         raise ImportFailure("invalid_schema", "Skipping requires an explicit positive max_bad_rows <= 1000000")
     columns = []
+    numeric = {}
     for index, (raw, name) in enumerate(zip(original, normalized)):
         # Raw names take precedence globally: a normalized spelling may also
         # be a different source column's original name.
@@ -133,10 +159,20 @@ def freeze_schema(names, *, requested=None, samples=None, native_schema=None, in
             raise ImportFailure("invalid_schema", "Column null_values must contain bounded text tokens")
         if 'nullable' in spec and not isinstance(spec['nullable'], bool):
             raise ImportFailure("invalid_schema", "nullable must be boolean")
-        native_type = native_schema.field(index).type if native_schema is not None else None
-        dtype = spec.get("type") or (type_name(native_type) if native_type is not None else _infer((samples or {}).get(raw, []), name, col_nulls) if infer else "string")
+        dtype = spec.get("type")
         if raw in requested.get("id_columns", []) or name in requested.get("id_columns", []):
             dtype = "string"
+        elif not dtype and native_schema is not None:
+            dtype = native_schema.field(index).type
+        elif not dtype:
+            dtype = "string"
+            if infer and not re.search(r"(?:^|_)(?:id|code|zip|postal|phone|account)(?:$|_)", name, re.I):
+                profile = _NumericProfile(col_nulls)
+                for value in (samples or {}).get(raw, []):
+                    profile.observe(value, sampled=True)
+                dtype = profile.dtype
+                if dtype != 'string':
+                    numeric[index] = profile
         dtype = type_name(dtype)
         field = {"original_name": raw, "name": name, "type": dtype, "nullable": spec.get('nullable', native_schema.field(index).nullable if native_schema is not None else True),
                  "null_values": col_nulls, "date_format": spec.get("date_format", "iso8601"),
@@ -148,6 +184,16 @@ def freeze_schema(names, *, requested=None, samples=None, native_schema=None, in
     unknown = set(explicit) - set(original) - set(normalized)
     if unknown:
         raise ImportFailure("invalid_schema", f"Unknown column policy: {sorted(unknown)}")
+    if numeric and remaining_rows is not None:
+        # Keep only per-column bounds. Explicit types and native schemas never widen.
+        for row in remaining_rows:
+            if len(row) > len(columns):
+                continue
+            for index, profile in numeric.items():
+                if index < len(row):
+                    profile.observe(row[index])
+        for index, profile in numeric.items():
+            columns[index]['type'] = profile.dtype
     return {"version": 1, "columns": columns, "null_values": nulls, "bad_rows": bad, "max_bad_rows": max_bad,
             "id_policy": "preserve_leading_zero", "decimal_policy": "exact", "timezone_policy": "explicit_aware_or_naive", "type_drift": "error"}
 

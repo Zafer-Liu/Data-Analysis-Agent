@@ -65,13 +65,12 @@ class MergedDataSource(DataSource):
                 manifest = validate_manifest(handle.manifest, root=root, verify_files=False)
                 snapshot_paths.update(root / entry["relative_path"] for entry in manifest["files"]
                                       if entry["format"] == "parquet")
-        self._conn = _new_conn(trusted_snapshot_paths=snapshot_paths)
+        self._spill_directory = tempfile.TemporaryDirectory(prefix="baa-merged-")
+        self._conn = _new_conn(trusted_snapshot_paths=snapshot_paths, spill_directory=self._spill_directory.name)
         self._lock = threading.RLock()
         self._registered: set[str] = set()
         self._conn.execute("SET memory_limit='512MiB'")
         self._conn.execute("SET threads=2")
-        self._spill_directory = tempfile.TemporaryDirectory(prefix="baa-merged-")
-        self._conn.execute("SET temp_directory = ?", [self._spill_directory.name])
         self._spill_limit_enforced = False
         try:
             self._conn.execute("SET max_temp_directory_size='8GiB'")

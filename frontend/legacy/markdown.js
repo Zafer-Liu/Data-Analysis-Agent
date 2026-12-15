@@ -34,5 +34,11 @@ if (typeof marked === "undefined" || typeof DOMPurify === "undefined") {
 }
 
 export function renderMd(text) {
-  return render(text);
+  try {
+    return render(text);
+  } catch (error) {
+    // A bad message must not abort the rest of the stream or a history replay.
+    console.warn("[BAA] Markdown rendering failed; showing plain text", error?.name);
+    return esc(text || "").replace(/\r?\n/g, "<br>");
+  }
 }

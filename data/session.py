@@ -62,6 +62,9 @@ class ChatSession:
     owner_user_id: str = ""             # Cloud-mode user isolation
     workspace_id: str = ""
     history: List[Dict[str, str]] = field(default_factory=list)
+    # Bound only after this live conversation has written an autosave.
+    autosave_filename: str = ""
+    autosave_name: str = ""
     # ── Multi-source support ───────────────────────────────────────────────────
     # Each entry: {"id": str, "source": DataSource}
     # Multiple sources can be active simultaneously; `_active_ids` is a set.
@@ -656,6 +659,8 @@ class ChatSession:
 
     def clear_history(self):
         self.history.clear()
+        self.autosave_filename = ""
+        self.autosave_name = ""
         with self._feishu_event_lock:
             self.feishu_inbound_revision = 0
             self.feishu_inbound_events.clear()

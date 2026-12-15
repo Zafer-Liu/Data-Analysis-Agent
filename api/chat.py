@@ -997,8 +997,9 @@ def chat_stream(sid: str):
     selected_provider = sess.model_provider or config_manager.get_default_provider()
     hosted_model = config_manager.get_hosted_model(selected_provider or "")
     # Cloud / desktop modes: use authenticated user and enforce token quota
-    from .auth import run_mode as _run_mode
+    from .auth import is_desktop_client, run_mode as _run_mode
     mode = _run_mode()
+    desktop_autosave = mode == "local" and is_desktop_client() and not is_internal_feishu
     if mode in ("cloud", "desktop"):
         from .auth import current_user
         from data.auth_store import check_quota, get_bonus_balance
@@ -1706,6 +1707,16 @@ def chat_stream(sid: str):
                 reasoning="".join(collected_reasoning),
                 chart_ids=turn_chart_ids,
             )
+            if desktop_autosave:
+                # The relay keeps running after a WebView disconnect. Commit
+                # only a complete turn, before optional delivery and hooks.
+                from api.saved_sessions import save_autosave
+                try:
+                    saved = save_autosave(sess)
+                except Exception:
+                    log.exception("[session] desktop autosave failed sid=%s", sid)
+                    saved = {"ok": False}
+                yield _sse({"type": "autosave", **saved})
             if is_internal_feishu:
                 # Web-originated turns already arrive in the browser through
                 # this request's SSE.  Only mobile/desktop Feishu turns need

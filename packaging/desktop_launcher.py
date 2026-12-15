@@ -35,6 +35,9 @@ _DESKTOP_BRIDGE_SCRIPT = r"""
   "use strict";
   if (window.__baaDesktopShellInstalled) return;
   window.__baaDesktopShellInstalled = true;
+  if (window.chrome && window.chrome.webview) {
+    document.documentElement.classList.add("baa-webview2");
+  }
 
   function openNativeChild(rawUrl) {
     try {
@@ -165,6 +168,74 @@ def _webview_backend() -> str | None:
     return None
 
 
+def _align_webview_bounds(form, view) -> bool:
+    """Repair a displaced, fill-docked child HWND, not the user's window."""
+    import ctypes
+    from ctypes import wintypes
+
+    client = form.ClientRectangle
+    if client.Width <= 0 or client.Height <= 0:
+        return False
+    # WinForms can still report the cached Dock=Fill bounds after a high-DPI
+    # restore while the actual child HWND is thousands of pixels off screen.
+    expected = form.RectangleToScreen(client)
+    handle = wintypes.HWND(view.Handle.ToInt64())
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    actual = wintypes.RECT()
+    if not user32.GetWindowRect(handle, ctypes.byref(actual)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if (actual.left, actual.top, actual.right, actual.bottom) == (
+        expected.Left, expected.Top, expected.Right, expected.Bottom,
+    ):
+        return False
+    # SetWindowPos takes parent-client coordinates for child windows. Do not
+    # activate, change z-order or apply a second DPI conversion.
+    flags = 0x0004 | 0x0010  # SWP_NOZORDER | SWP_NOACTIVATE
+    if not user32.SetWindowPos(handle, None, 0, 0, client.Width, client.Height, flags):
+        raise ctypes.WinError(ctypes.get_last_error())
+    log.info("Realigned WebView2 child after window restore")
+    return True
+
+
+def _request_webview_repaint(window) -> None:
+    """Check native bounds on the UI thread after restore layout has settled."""
+    form = getattr(window, "native", None)
+    if form is None:
+        return
+    # pywebview dispatches restored/maximized on background threads. Never
+    # block those threads waiting for JS in a minimized or closing renderer.
+    try:
+        from System import Action
+        from System.Windows.Forms import DockStyle, FormWindowState
+
+        def repaint() -> None:
+            try:
+                if form.IsDisposed or form.Disposing or form.WindowState == FormWindowState.Minimized:
+                    return
+                view = getattr(form, "webview", None)
+                if view is None or view.IsDisposed or not view.Visible:
+                    return
+                if view.Parent == form and view.Dock == DockStyle.Fill:
+                    _align_webview_bounds(form, view)
+                core = view.CoreWebView2
+                if core is None:
+                    return
+                suspended = core.IsSuspended
+                if suspended:
+                    core.Resume()
+                # Include the browser's child windows. Reloading instead would
+                # discard the draft, scroll position and any active stream.
+                view.Invalidate(True)
+                log.debug("WebView2 restore repaint queued (suspended=%s)", suspended)
+            except Exception:
+                log.exception("WebView2 repaint after window restore failed")
+
+        form.BeginInvoke(Action(repaint))
+    except Exception:
+        # The native handle may disappear between dispatch and BeginInvoke.
+        log.debug("WebView2 repaint could not be queued", exc_info=True)
+
+
 class DesktopApi:
     """Minimal JS bridge used only to create same-origin native child windows."""
 
@@ -179,6 +250,10 @@ class DesktopApi:
             window.run_js(_DESKTOP_BRIDGE_SCRIPT)
 
         window.events.loaded += install_bridge
+        if sys.platform == "win32" and _webview_backend() == "edgechromium":
+            # Restoring a previously maximized window raises maximized, not restored.
+            window.events.restored += _request_webview_repaint
+            window.events.maximized += _request_webview_repaint
 
     def open_window(self, raw_url: str) -> bool:
         candidate = urljoin(f"{self._app_url}/", str(raw_url or ""))

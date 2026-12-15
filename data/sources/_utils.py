@@ -92,7 +92,7 @@ def _detect_header_row(rows: list, scan: int = 10) -> int:
 
 # ── DuckDB connection / registration ─────────────────────────────────────────
 
-def _new_conn(database=":memory:", *, trusted_snapshot_paths=()) -> duckdb.DuckDBPyConnection:
+def _new_conn(database=":memory:", *, trusted_snapshot_paths=(), spill_directory=None) -> duckdb.DuckDBPyConnection:
     """Open a query connection; only trusted, exact snapshot paths may be read."""
     paths = sorted({str(path) for path in trusted_snapshot_paths})
     config = {
@@ -100,12 +100,17 @@ def _new_conn(database=":memory:", *, trusted_snapshot_paths=()) -> duckdb.DuckD
         "autoinstall_known_extensions": "false",
         "autoload_known_extensions": "false",
     }
-    if not paths:
+    # DuckDB locks temp_directory once external access is disabled. Configure
+    # private spill storage first, then lock down the connection before use.
+    if spill_directory is not None:
+        config["temp_directory"] = str(spill_directory)
+    elif not paths:
         config["enable_external_access"] = "false"
     conn = duckdb.connect(str(database), config=config)
-    if paths:
+    if paths or spill_directory is not None:
         try:
-            conn.execute("SET allowed_paths = ?", [paths])
+            if paths:
+                conn.execute("SET allowed_paths = ?", [paths])
             conn.execute("SET enable_external_access = false")
         except BaseException:
             conn.close()

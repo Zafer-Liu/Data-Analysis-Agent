@@ -3,8 +3,8 @@
     "file": "chunks/api-client-DBwfUb_k.js",
     "name": "api-client"
   },
-  "_ui-registry-DFa9M3jC.js": {
-    "file": "chunks/ui-registry-DFa9M3jC.js",
+  "_ui-registry-DWCsECor.js": {
+    "file": "chunks/ui-registry-DWCsECor.js",
     "name": "ui-registry",
     "imports": [
       "_api-client-DBwfUb_k.js"
@@ -19,7 +19,7 @@
     "src": "frontend/entries/chat-app.js",
     "isEntry": true,
     "imports": [
-      "_ui-registry-DFa9M3jC.js",
+      "_ui-registry-DWCsECor.js",
       "_api-client-DBwfUb_k.js"
     ],
     "dynamicImports": [
@@ -33,67 +33,67 @@
     ]
   },
   "frontend/features/ui/business-canvas-ui.js": {
-    "file": "chunks/business-canvas-ui-BtrSxKuR.js",
+    "file": "chunks/business-canvas-ui-CAK8aOK3.js",
     "name": "business-canvas-ui",
     "src": "frontend/features/ui/business-canvas-ui.js",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-registry-DFa9M3jC.js"
+      "_ui-registry-DWCsECor.js"
     ]
   },
   "frontend/features/ui/compute-data-ui.js": {
-    "file": "chunks/compute-data-ui-3ofdtUKo.js",
+    "file": "chunks/compute-data-ui-COif8mVH.js",
     "name": "compute-data-ui",
     "src": "frontend/features/ui/compute-data-ui.js",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-registry-DFa9M3jC.js"
+      "_ui-registry-DWCsECor.js"
     ]
   },
   "frontend/features/ui/job-history-ui.js": {
-    "file": "chunks/job-history-ui-CZgEnPcH.js",
+    "file": "chunks/job-history-ui-H0UMgtoI.js",
     "name": "job-history-ui",
     "src": "frontend/features/ui/job-history-ui.js",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-registry-DFa9M3jC.js"
+      "_ui-registry-DWCsECor.js"
     ]
   },
   "frontend/features/ui/knowledge-ui.js": {
-    "file": "chunks/knowledge-ui-C36WV9wU.js",
+    "file": "chunks/knowledge-ui-s-p0asrg.js",
     "name": "knowledge-ui",
     "src": "frontend/features/ui/knowledge-ui.js",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-registry-DFa9M3jC.js",
+      "_ui-registry-DWCsECor.js",
       "_api-client-DBwfUb_k.js"
     ]
   },
   "frontend/features/ui/mcp-ui.js": {
-    "file": "chunks/mcp-ui-RtWwrHNF.js",
+    "file": "chunks/mcp-ui-v5W7P8B3.js",
     "name": "mcp-ui",
     "src": "frontend/features/ui/mcp-ui.js",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-registry-DFa9M3jC.js"
+      "_ui-registry-DWCsECor.js"
     ]
   },
   "frontend/features/ui/settings-ui.js": {
-    "file": "chunks/settings-ui-D_MI767Y.js",
+    "file": "chunks/settings-ui-CkwYz6Fv.js",
     "name": "settings-ui",
     "src": "frontend/features/ui/settings-ui.js",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-registry-DFa9M3jC.js"
+      "_ui-registry-DWCsECor.js"
     ]
   },
   "frontend/features/ui/workspace-ui.js": {
-    "file": "chunks/workspace-ui-BNKFR_LL.js",
+    "file": "chunks/workspace-ui--vF8tZLO.js",
     "name": "workspace-ui",
     "src": "frontend/features/ui/workspace-ui.js",
     "isDynamicEntry": true,
     "imports": [
-      "_ui-registry-DFa9M3jC.js"
+      "_ui-registry-DWCsECor.js"
     ]
   }
 }
