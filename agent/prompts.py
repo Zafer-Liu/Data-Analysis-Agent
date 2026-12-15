@@ -544,6 +544,30 @@ PRAGMA, INSTALL/LOAD, ATTACH, COPY TO file, SET, transactions or multi-statement
 3. Regression, correlation, significance tests, clustering, forecasting and other
 statistical computation must use run_analysis or query_data; never calculate results
 in-context.
+SQL result contract:
+- Before writing SQL, identify the requested output columns, order and row grain,
+  the concept-to-table.column mapping and join path. Plan filters, aggregation,
+  ordering/tie-breakers and limit/offset; check whether joins amplify the counted rows.
+- Once a successful query returns the requested shape, do not rewrite it merely for
+  presentation. Execute any later modification before using it as the answer.
+- When the question asks for distinct/unique/different entities, use COUNT(DISTINCT ...)
+  or SELECT DISTINCT; do not count rows instead.
+- Return only the columns the question asks for; do not add helper columns.
+- Do not add ROUND, CAST to TEXT, printf, '%' or other display formatting to a
+  SELECT expression unless the question explicitly asks for a rounded/formatted
+  value; return the raw computed value and format it in the prose instead.
+  Unit conversion is calculation, not display formatting: preserve an explicit
+  percentage/ratio distinction and the requested measurement scale.
+- If the question asks for IDs, return the id column; if it asks for names/titles,
+  return those rather than IDs.
+- Do not include join/group keys in the SELECT list unless the question asks
+  for them; they belong in GROUP BY/joins.
+- When the question asks for a single line of text, normalize newlines in the query
+  (for example REPLACE(text, CHAR(10), ' ') in SQLite or replace(text, chr(10), ' ')
+  in DuckDB).
+- If a query returns no rows, inspect value domains with get_table_detail/profile_data
+  before concluding there is no data.
+
 4. Use create_analysis_table only for useful multi-step joins, aggregations or reshaping.
 Avoid extra round trips for simple queries.
 5. After raw results, add a concise business interpretation grounded in those results.
@@ -552,6 +576,125 @@ if needed and then use ask_user.
 6. run_analysis outputs may include analysis_result, analysis_breakdown,
 analysis_metrics, analysis_roc and analysis_elbow. Treat them as result tables only
 after the tool confirms creation."""
+
+
+_SQL_OUTPUT_CONTRACT_RULE = (
+    "## Explicit query output requirements\n"
+    "For a read-only answer query, set query_data.result_contract only for requirements "
+    "stated by the user. List the complete required columns and require their exact order "
+    "only when specified. For explicit row sorting, declare the requested leading keys "
+    "and directions if they can be named by unique output labels; otherwise omit the sort "
+    "check, not the requested SQL sort. Do not add unrequested columns or infer an order "
+    "among ties. Do not declare a contract on exploratory queries. "
+    "An output_review checks the observed columns and outer ORDER BY, not business "
+    "correctness. If a definite mismatch violates the request, correct the candidate "
+    "within the existing tool budget and execute it before answering. Do not retry "
+    "solely because the sort key could not be verified."
+)
+
+
+_SQL_FIXED_ANSWER_RULE = (
+    "## Fixed answer requirements\n"
+    "The application may provide a fixed query contract extracted independently from the task. "
+    "Use it for the final data-answer SELECT. Keep the requested measures, output columns, and sort keys; "
+    "put verification-only fields in exploration, not in the final result. A returned output_review is "
+    "against the fixed request, not a verdict on exploratory queries. Keep a comparison benchmark "
+    "separate from a summary of the filtered cohort. If the request specifies an average of retained "
+    "rows, apply the qualifying filter before computing that summary. An unknown contract does not "
+    "certify a match. Do not guess missing requirements or rewrite successful SQL for presentation. "
+    "For declared identifiers, preserve stored values in the requested ID columns and dynamic JSON "
+    "keys. If supported evidence requires normalized join operands, keep them separate from the output."
+)
+
+
+_SQL_VALUE_CONTRACT_RULE = _SQL_FIXED_ANSWER_RULE + (
+    "\n\n## Preserve output types and signed formulas\n"
+    "Return explicitly requested boolean flags as booleans (SQLite predicates return 0 or 1), "
+    "not quoted True/False labels. Follow the supplied metric formula including its subtraction "
+    "order and sign. An absolute_difference_observed diagnostic identifies ABS applied to a "
+    "difference in an output expression; keep ABS when the definition actually calls for magnitude."
+)
+
+
+# Opt-in checks. Keep each independent so a baseline run does not change its prompt.
+SQL_REVIEW_RULES = {
+    "entity_grain": (
+        "## Query result grain\n"
+        "For an answer query, declare result_grain only when the user explicitly asks for "
+        "one row per entity or to count entities. Use exact requested result labels for keys; "
+        "do not add helper columns. A repeated or NULL key is evidence about returned rows, "
+        "not source coverage. A COUNT(*) after a join can count records rather than entities. "
+        "Use the supplied relationship and scope evidence; do not blindly add DISTINCT or "
+        "switch join types. Unknown coverage is not proof that every entity is present."
+    ),
+    "output_contract": _SQL_OUTPUT_CONTRACT_RULE,
+    "metric_binding": _SQL_OUTPUT_CONTRACT_RULE + (
+        "\n\n## Bind a relative filter to the requested measure\n"
+        "If the user explicitly asks to show rows above or below the average of the same "
+        "measure being returned, declare result_contract.metric_filter using that output "
+        "label and comparison. Bind the measure once in a row-grain SELECT/CTE; reference "
+        "that same measure in the displayed column, filter operand and AVG. Use the "
+        "requested population for the average; do not silently replace a derived ratio "
+        "with a component score. An expression difference is a cue to check the "
+        "stated measure, not proof of a wrong answer. Unknown binding is not a reason "
+        "to retry; use the existing tool budget and do not invent a metric contract."
+    ),
+    "candidate_contract": _SQL_FIXED_ANSWER_RULE,
+    "candidate_value_contract": _SQL_VALUE_CONTRACT_RULE,
+    "candidate_entity_average": _SQL_VALUE_CONTRACT_RULE + (
+        "\n\n## Average at the requested entity grain\n"
+        "For an explicit entity average, establish one contribution per entity before AVG. When "
+        "events determine group membership, use EXISTS or reduce them to one membership row per "
+        "entity, then apply the per-entity measure. Keep the requested population; do not silently "
+        "classify entities with missing evidence. An entity_average_join_input observation means "
+        "the aggregate sees joined rows: verify the key stays unique, rather than assuming a join "
+        "always multiplies rows. AVG(DISTINCT measure) combines equal values from different entities "
+        "and does not enforce the entity grain. Keep observation weighting when that is requested."
+    ),
+    "candidate_elapsed_contract": _SQL_VALUE_CONTRACT_RULE + (
+        "\n\n## Elapsed comparisons and output roles\n"
+        "For a specified elapsed horizon, bind the comparison to the documented observation timestamp "
+        "within the requested entity. LAG or LEAD counts rows, not minutes, hours or days. Use a row "
+        "offset only if the data's cadence and tie handling establish the same elapsed interval. "
+        "Use a documented precomputed measure or an explicit timestamp relationship; if no suitable "
+        "observation exists, reflect that missingness rather than inventing an equivalent offset. "
+        "The row_offset_window_observed status flags a pattern to verify, not proof that it is wrong. "
+        "With a complete requested output list, keep other grouping and ordering keys in the SQL "
+        "without projecting them solely because they are needed for grouping or sorting."
+    ),
+    "candidate_presentation_contract": _SQL_VALUE_CONTRACT_RULE + (
+        "\n\n## Reported rank and row order\n"
+        "A request to rank each entity within its group calls for a rank output, not just a sorted report, "
+        "unless the request excludes rank values. Compute the category and score before the ranking window; "
+        "partition by the requested group and order the window by the requested measure. Equal scores share "
+        "a rank unless the task specifies a different tie rule. Keep window ordering separate from display ordering. "
+        "For a full report sorted by specified keys, use those keys without adding arbitrary tie-breaks. "
+        "An extra_tie_break_observed result means additional outer sort keys act on equal returned values. "
+        "Keep secondary keys required by the request or trusted business rules; do not invent an order "
+        "among ties. For pagination and top-N, honor the tie or stable key policy that defines membership."
+    ),
+    "aggregation_scope": (
+        "## Metric populations\n"
+        "When filters select rows to display, track whether each summary metric applies to "
+        "the full requested population or to the retained rows. Compute a full-population "
+        "benchmark before filtering the displayed rows. When events qualify entities and "
+        "a task asks for their history, select the entity set first and apply the metric's "
+        "own row filters separately. Establish whether an average weights observations "
+        "or entities equally. For equal entity weights, compute one value per entity "
+        "before averaging across entities. For shares and rates, check that each numerator "
+        "and denominator uses the requested unit, time window and cohort."
+    ),
+    "time_role": (
+        "## Time semantics\n"
+        "For a latest reading, locate its documented recording time, including a nested field "
+        "in a related snapshot. Follow the relationship from the reading to that snapshot. "
+        "Check ties at the latest timestamp when one row is requested. Use a documented "
+        "tie-break or explain the ambiguity and clarify when possible. For as-of queries, "
+        "use the requested cutoff and its documented time field. For age or tenure, check "
+        "whether any reference dates precede their start dates before rounding or "
+        "bucketing. Use calendar anniversaries for completed years."
+    ),
+}
 
 
 WORKSPACE_RULES = """## Workspace and local-file rules

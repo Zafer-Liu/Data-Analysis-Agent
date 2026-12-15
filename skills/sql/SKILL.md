@@ -16,6 +16,28 @@ allowedTools: [get_schema, get_table_detail, query_data]
 3. Use `query_data` for read-only SQL. Prefer aggregate queries and explicit `LIMIT` for previews.
 4. Do not use write, export, cleanup, or analysis tools from this skill.
 
+## Result contract
+
+- Before writing SQL, identify the requested output columns, order and row grain,
+  concept-to-table.column mapping and join path. Plan filters, aggregation,
+  ordering/tie-breakers and limit/offset; check whether joins amplify counted rows.
+- Once a successful query returns the requested shape, do not rewrite it merely
+  for presentation. Execute any later modification before using it as the answer.
+- When the question asks for distinct/unique/different entities, use
+  `COUNT(DISTINCT ...)` or `SELECT DISTINCT`; do not count rows instead.
+- Return only the columns the question asks for; do not add helper columns.
+- Do not add `ROUND`, `CAST(... AS TEXT)`, `printf`, `%` or other display
+  formatting unless the question explicitly asks for a rounded/formatted value;
+  return the raw computed value. Unit conversion is calculation, not display
+  formatting: preserve the requested percentage/ratio distinction and scale.
+- If the question asks for IDs, return the id column; if it asks for names or
+  titles, return those rather than IDs.
+- Do not include join/group keys in the SELECT list unless the question asks
+  for them; they belong in GROUP BY/joins.
+- For a single line of text, normalize newlines (`REPLACE(text, CHAR(10), ' ')` in
+  SQLite, `replace(text, chr(10), ' ')` in DuckDB).
+- If a query returns no rows, inspect value domains before concluding there is no data.
+
 ## Implementation reference
 
 - Schema/query tool entries: `agent/tools/business/data.py::_tool_get_schema`, `agent/tools/business/data.py::_tool_get_table_detail`, `agent/tools/business/data.py::_tool_query_data`

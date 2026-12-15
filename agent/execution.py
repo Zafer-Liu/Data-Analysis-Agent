@@ -21,6 +21,11 @@ _ACTIVE: dict[str, "ExecutionContext"] = {}
 _ACTIVE_LOCK = threading.RLock()
 _REQUESTS: dict[tuple[str, str], "ExecutionContext"] = {}
 
+# Public error codes for a turn that stopped before completing its answer.
+TURN_LIMIT_ERROR_CODES = frozenset({
+    "execution_timeout", "iteration_limit", "tool_error_limit",
+})
+
 
 class ExecutionStopped(RuntimeError):
     """A cooperative boundary refused to start or publish more work."""

@@ -9,6 +9,15 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from agent.candidate_contract import (
+    OBSERVATION_HORIZON_CHECK, POPULATION_COVERAGE_CHECK, PRESENTATION_CONTRACT_MODE,
+    TIME_PREDICATES_CHECK, VALUE_CONTRACT_MODES, candidate_execution_key,
+)
+from agent.query_diagnostics import (
+    describe_query_result, inspect_query_grain, inspect_query_output_contract,
+)
+from agent.schema_selection import select_relevant_schema
+
 log = logging.getLogger(__name__)
 
 _TIME_SERIES_PREFIX = "Time_Series_"
@@ -533,9 +542,18 @@ class DataToolsMixin:
     def _tool_get_schema(self) -> str:
         if not self.data_source and not getattr(self, "_combined_schema", None):
             return "No data source connected."
-        if not self._schema_cache:
+        question = str(
+            getattr(self, "_schema_question", "")
+            or self._turn_state().get("question", "")
+        )
+        cache_question = getattr(self, "_schema_cache_question", None)
+        if not self._schema_cache or cache_question != question:
             combined = getattr(self, "_combined_schema", None)
-            self._schema_cache = combined if combined else self.data_source.get_schema()
+            schema = combined if combined else self.data_source.get_schema()
+            if len(getattr(self, "_all_sources", []) or []) <= 1:
+                schema = select_relevant_schema(schema, question)
+            self._schema_cache = schema
+            self._schema_cache_question = question
         return self._schema_cache
 
     def _tool_get_table_detail(self, table_name: str) -> str:
@@ -706,8 +724,8 @@ class DataToolsMixin:
         dialect = str(getattr(source, "query_dialect", "duckdb") or "duckdb")
         return dialect if dialect in {"duckdb", "trino", "hive", "spark"} else "duckdb"
 
-    def _execute_routed_query(self, sql: str):
-        """Fetch a frame and its actual source using the shared query policy."""
+    def _execute_routed_query(self, sql: str, *, capture_sql=None):
+        """Fetch a frame and its source; optionally report the routed statement."""
         try:
             src, rewritten_sql = self._route_query(sql)
         except DataSourceRoutingError as exc:
@@ -722,6 +740,8 @@ class DataToolsMixin:
                 rewritten_sql = validator(rewritten_sql) or rewritten_sql
             except Exception as exc:
                 return src, None, str(exc)
+        if capture_sql is not None:
+            capture_sql(rewritten_sql)
         df, error = src.execute_query(rewritten_sql)
         non_fallback = any(marker in str(error).lower() for marker in (
             "budget_exceeded", "permission", "unauthorized", "forbidden", "query_canceled", "snapshot", "schema_drift"))
@@ -765,12 +785,110 @@ class DataToolsMixin:
             "rows": row_count,
         }]
 
-    def _tool_query_data_with_refs(self, sql: str) -> tuple[str, list[dict]]:
-        src, df, error = self._execute_routed_query(sql)
-        refs = self._data_refs_for_sql(sql, src, None if error else len(df)) if src else []
+    def _source_review_evidence(self):
+        check = getattr(self, "_candidate_review_check", "")
+        if check == POPULATION_COVERAGE_CHECK:
+            return self._turn_state().get("population_evidence")
+        if check == TIME_PREDICATES_CHECK:
+            return self._turn_state().get("time_evidence")
+        return None
+
+    def _needs_routed_statement(self, contract) -> bool:
+        return (
+            contract is not None or getattr(self, "_candidate_review_check", "") == OBSERVATION_HORIZON_CHECK
+            or self._source_review_evidence() is not None
+        )
+
+    def _observe_query_result(
+        self, sql, src, frame, observe_result, *, result_grain=None, result_contract=None,
+        routed_sql=None, check_metric_binding=False,
+    ) -> None:
+        """Send metadata to the caller, without changing SQL or the formatted result."""
+        if observe_result is None:
+            return
+        from data.sources._utils import is_write_sql
+        from data.sources.base import DataSource, MAX_DISPLAY_COLUMNS, MAX_DISPLAY_ROWS
+
+        try:
+            checked_sql = routed_sql if routed_sql is not None else sql
+            if not re.match(r"(?i)^\s*(?:select|with)\b", _routing_sql(checked_sql)) or is_write_sql(checked_sql):
+                return
+            limited = None
+            if src.format_result is DataSource.format_result:
+                limited = not frame.empty and (
+                    len(frame) > MAX_DISPLAY_ROWS or len(frame.columns) > MAX_DISPLAY_COLUMNS
+                )
+            shape = describe_query_result(frame, source_preview_limited=limited)
+            output_review = None
+            review_check = getattr(self, "_candidate_review_check", "")
+            observe_horizon = review_check == OBSERVATION_HORIZON_CHECK and routed_sql is not None
+            snapshot = self._source_review_evidence()
+            evidence = snapshot[1] if snapshot and snapshot[0] is src and routed_sql is not None else None
+            if result_grain is not None or result_contract is not None or observe_horizon or evidence is not None:
+                dialect = str(getattr(src, "query_dialect", "duckdb") or "duckdb")
+                if result_grain is not None:
+                    review = inspect_query_grain(frame, sql, dialect, result_grain)
+                    if review is not None:
+                        shape["grain_review"] = review
+                if result_contract is not None or evidence is not None:
+                    mode = getattr(self, "_sql_review_mode", "")
+                    output_review = inspect_query_output_contract(
+                        frame, routed_sql, dialect, result_contract,
+                        check_metric_binding=check_metric_binding,
+                        review_arithmetic=mode in VALUE_CONTRACT_MODES,
+                        review_order_ties=mode == PRESENTATION_CONTRACT_MODE,
+                        review_check=review_check,
+                        population_evidence=evidence if review_check == POPULATION_COVERAGE_CHECK else None,
+                        time_evidence=evidence if review_check == TIME_PREDICATES_CHECK else None,
+                    )
+                    if output_review is not None:
+                        shape["output_review"] = output_review
+                        if check_metric_binding and routed_sql is not None:
+                            shape["reviewed_statement_key"] = candidate_execution_key(routed_sql)
+            if check_metric_binding:
+                # Exploration need not declare a contract. Keep the distinction in
+                # the audit, not as a repeated instruction on every model tool result.
+                shape["output_contract_status"] = (
+                    "not_declared" if result_contract is None else
+                    "declared" if output_review is not None else "invalid"
+                )
+            if observe_horizon:
+                from agent.observation_horizon_review import review_observation_horizon
+
+                observation = review_observation_horizon(routed_sql, dialect, frame.columns)
+                if observation is not None:
+                    shape.setdefault("output_review", {})["observation_horizon"] = observation
+            observe_result(shape)
+        except Exception as exc:
+            # Diagnostics must not invalidate a successful query.
+            log.debug("[tools] query result diagnostics skipped: %s", type(exc).__name__)
+
+    def _format_successful_query(
+        self, sql, src, frame, *, observe_result=None, result_grain=None, result_contract=None,
+        routed_sql=None, check_metric_binding=False,
+    ):
+        self._observe_query_result(
+            sql, src, frame, observe_result, result_grain=result_grain,
+            result_contract=result_contract, routed_sql=routed_sql, check_metric_binding=check_metric_binding,
+        )
+        return src.format_result(frame), self._data_refs_for_sql(sql, src, len(frame))
+
+    def _tool_query_data_with_refs(
+        self, sql: str, *, observe_result=None, result_grain=None, result_contract=None, check_metric_binding=False,
+    ) -> tuple[str, list[dict]]:
+        routed_statements: list[str] = []
+        if observe_result is not None and self._needs_routed_statement(result_contract):
+            src, df, error = self._execute_routed_query(sql, capture_sql=routed_statements.append)
+        else:
+            src, df, error = self._execute_routed_query(sql)
         if error:
+            refs = self._data_refs_for_sql(sql, src) if src else []
             return f"SQL Error: {error}", refs
-        return src.format_result(df), refs
+        return self._format_successful_query(
+            sql, src, df, observe_result=observe_result, result_grain=result_grain,
+            result_contract=result_contract, routed_sql=routed_statements[0] if routed_statements else None,
+            check_metric_binding=check_metric_binding,
+        )
 
     def _estimate_query_rows_for_job(self, src, sql: str) -> int | None:
         """Probe the same guarded source used by the query worker."""
@@ -784,7 +902,17 @@ class DataToolsMixin:
             log.info("[tools] query_data row estimate skipped: %s", exc)
             return None
 
-    def _tool_query_data_with_jobs(self, sql: str):
+    def _tool_query_data_with_jobs(
+        self, sql: str, *, observe_result=None, result_grain=None, result_contract=None, check_metric_binding=False,
+    ):
+        diagnostics = {
+            name: value for name, value in (
+                ("observe_result", observe_result), ("result_grain", result_grain),
+                ("result_contract", result_contract),
+            ) if value is not None
+        }
+        if check_metric_binding:
+            diagnostics["check_metric_binding"] = True
         sql_preview = sql.replace("\n", " ")[:120]
         try:
             src, rewritten_sql = self._route_query(sql)
@@ -798,7 +926,7 @@ class DataToolsMixin:
         # opts into background reads; its owner handles validation and snapshots.
         from data.sources._utils import is_write_sql
         if self._job_runner is None or getattr(src, "_db_lock", None) is None or is_write_sql(rewritten_sql):
-            return self._tool_query_data_with_refs(sql)
+            return self._tool_query_data_with_refs(sql, **diagnostics)
 
         from infrastructure.duckdb_policy import validate_read_only_duckdb_query
         try:
@@ -807,7 +935,7 @@ class DataToolsMixin:
             return f"SQL Error: {exc}", []
         estimated_rows = self._estimate_query_rows_for_job(src, rewritten_sql)
         if estimated_rows is None or estimated_rows < _QUERY_JOB_ROW_THRESHOLD:
-            return self._tool_query_data_with_refs(sql)
+            return self._tool_query_data_with_refs(sql, **diagnostics)
 
         result_holder = {}
 
@@ -845,7 +973,10 @@ class DataToolsMixin:
             return "SQL Error: background result unavailable", refs
         log.info("[tools] query_data job  source=%s  rows=%d  sql=%.80r",
                  getattr(src, "name", "?"), len(df), sql_preview)
-        return src.format_result(df), self._data_refs_for_sql(sql, src, len(df))
+        return self._format_successful_query(
+            sql, src, df, routed_sql=rewritten_sql if self._needs_routed_statement(result_contract) else None,
+            **diagnostics,
+        )
 
     def _derive_dataset_table(self, source, sql, table_name, *, progress=None, cancel=None):
         from data.dataset_catalog import DatasetCatalog

@@ -24,6 +24,7 @@ from typing import Iterator, List, Dict, Any, Optional, Tuple
 
 from .prompts      import (
     PromptContext,
+    SQL_REVIEW_RULES,
     build_temp_prompt_section,
     get_system_prompt,
    message_needs_chart_rules,
@@ -35,6 +36,16 @@ from .prompts      import (
     message_needs_workspace_rules,
     schema_has_unnamed_columns,
 )
+from .candidate_contract import (
+    BOOLEAN_PLANNER_RULE, CANDIDATE_CHECK_PLANNER_RULES, CANDIDATE_CHECK_QUERY_NOTES,
+    CANDIDATE_REVIEW_CHECKS, ELAPSED_CONTRACT_MODE, ELAPSED_PLANNER_PROMPT,
+    ENTITY_AVERAGE_MODE, ENTITY_AVERAGE_PLANNER_RULE, FIXED_QUERY_CONTRACT_MODES,
+    MAX_CONTRACT_REQUEST_CHARS, PARTITION_RANK_PLANNER_RULE, PLANNER_PROMPT, POPULATION_COVERAGE_CHECK,
+    PRESENTATION_CONTRACT_MODE, PROJECTION_AUTHORITY_CHECK, REPAIR_PREFIX, TIME_PREDICATES_CHECK, VALUE_CONTRACT_MODES,
+    candidate_execution_key, candidate_repair_prompt, parse_candidate_contract,
+)
+from .projection_contract_review import projection_request_evidence, qualify_projection_review, query_review_for_model
+from .query_diagnostics import with_query_grain_argument, with_query_output_argument
 from .activation   import ActivationContext, INTERNAL_ACTIONS
 from .commands     import (
     CommandDef, CommandDispatcher, CommandLoader, CommandRegistry,
@@ -49,14 +60,14 @@ from .tools.exposure import (
 from .tools.invocation import (
     ToolInvocationPolicy, ToolAuthorizationError, authorize_tool_invocation,
 )
-from .execution import ExecutionContext, ExecutionStopped
+from .execution import ExecutionContext, ExecutionDeadlineExceeded, ExecutionStopped
 from .teams.review import (
     QUALITY_REVIEW_INSTRUCTION, QualityReviewError, parse_quality_review,
     quality_review_blocks, collect_evidence_references,
 )
 from .tools.results import (
     make_tool_result, persist_large_tool_result, read_tool_result_artifact,
-    read_evidence_claim, classify_tool_error,
+    read_evidence_claim, _load_evidence_claim, classify_tool_error,
 )
 from .tools.parallel import should_parallelize_batch
 from .number_audit import (
@@ -175,8 +186,6 @@ def _execution_bound_turn(method):
     """Scope a streamed turn without changing its public call signature."""
     @wraps(method)
     def iterate(self, *args, **kwargs):
-        from agent.execution import ExecutionContext, ExecutionStopped
-
         context = getattr(self, "_execution_context", None)
         owns_context = context is None
         if context is None:
@@ -196,6 +205,12 @@ def _execution_bound_turn(method):
             for event in events:
                 context.checkpoint()
                 yield event
+        except ExecutionDeadlineExceeded:
+            yield {
+                "type": "error", "code": "execution_timeout",
+                "message": self._tt("本轮执行已超时。", "This turn exceeded its time limit."),
+            }
+            yield {"type": "done"}
         except ExecutionStopped as exc:
             yield {
                 "type": "agent_activity", "status": "canceled",
@@ -648,6 +663,8 @@ def _format_tool_detail(
 class BusinessAgent(DataToolsMixin, ExportToolsMixin):
     MAX_ITERATIONS = 120
     MAX_RUN_SECONDS = 1800
+    # Optional extension point for benchmark/app-specific final-answer gates.
+    FINAL_ANSWER_GATE_RETRIES = 0
     # Workflow nodes may opt into 200 calls. Keep the executor ceiling aligned
     # with the graph contract: 50 rounds × 4 calls per round.
     DELEGATED_MAX_TOOL_ROUNDS = 50
@@ -675,6 +692,15 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             int(getattr(self, "_max_output_tokens", self._CONTEXT_RESERVE)),
         )
         return min(requested, max(1_000, int(window * 0.45)))
+
+    def _final_answer_quality_prompt(self, content: str) -> str:
+        """Return a retry instruction for an invalid final answer, if any.
+
+        The default product behavior is unchanged. Evaluation subclasses can
+        enforce their output contract without moving repair logic into scoring.
+        """
+
+        return ""
 
     def __init__(
         self,
@@ -705,9 +731,19 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         prompt_cache_mode: str = "none",
         prompt_cache_retention: str = "in_memory",
         cache_breakpoint_strategy: str = "stable_prefix",
+        sql_review_mode: str = "",
+        candidate_review_check: str = "",
     ):
+        if sql_review_mode and sql_review_mode not in SQL_REVIEW_RULES:
+            raise ValueError("Unknown SQL review mode")
+        if candidate_review_check and (
+            candidate_review_check not in CANDIDATE_REVIEW_CHECKS or sql_review_mode not in FIXED_QUERY_CONTRACT_MODES
+        ):
+            raise ValueError("A known candidate review check requires a fixed SQL contract mode")
         self.client = client
         self.model = model
+        self._sql_review_mode = sql_review_mode
+        self._candidate_review_check = candidate_review_check
         self._semantic_context = None
         self.data_source = data_source
         # All active DataSource objects — used by _route_query for multi-source routing
@@ -833,6 +869,145 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             raise
         return response
 
+    def _prepare_candidate_contract(self, request_text: str):
+        """Extract only the explicit requirements before any candidate SQL is generated."""
+        request_text = request_text.strip()
+        if not request_text or len(request_text) > MAX_CONTRACT_REQUEST_CHARS:
+            return None, False
+        audit = self._new_model_audit("query_contract", billing_scope="user")
+        actor_id = audit.application_call_id
+        started = time.monotonic()
+        response = None
+        auth_failed = False
+        mode = getattr(self, "_sql_review_mode", "")
+        review_values = mode in VALUE_CONTRACT_MODES
+        review_entity_averages = mode == ENTITY_AVERAGE_MODE
+        review_elapsed_horizon = mode == ELAPSED_CONTRACT_MODE
+        review_presentation = mode == PRESENTATION_CONTRACT_MODE
+        planner_prompt = ELAPSED_PLANNER_PROMPT if review_elapsed_horizon else PLANNER_PROMPT
+        if review_values:
+            planner_prompt += BOOLEAN_PLANNER_RULE
+        if review_entity_averages:
+            planner_prompt += ENTITY_AVERAGE_PLANNER_RULE
+        if review_presentation:
+            planner_prompt += PARTITION_RANK_PLANNER_RULE
+        review_check = getattr(self, "_candidate_review_check", "")
+        planner_prompt += CANDIDATE_CHECK_PLANNER_RULES.get(review_check, "")
+        audit.attempt()
+        try:
+            response = self._checked_model_create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": planner_prompt},
+                    {"role": "user", "content": request_text},
+                ],
+                stream=False, max_tokens=640, temperature=0.0, timeout=20.0,
+            )
+            audit.succeed(response)
+        except ExecutionStopped:
+            audit.cancel()
+            raise
+        except Exception as exc:
+            audit.fail(exc)
+            auth_failed = getattr(exc, "status_code", None) in (401, 403)
+            log.warning("[query-contract] planner unavailable: %s", type(exc).__name__)
+
+        metrics = finalize_prompt_breakdown({}, getattr(response, "usage", None))
+        status = "succeeded" if response is not None else "failed"
+        yield {
+            "type": "usage", "usage_event_id": f"session-llm-{uuid.uuid4().hex}",
+            "prompt_tokens": metrics["actual_prompt_tokens"],
+            "completion_tokens": metrics["actual_completion_tokens"],
+            "total_tokens": metrics["actual_total_tokens"],
+            "cached_input_tokens": metrics["cached_input_tokens"],
+            "cache_write_tokens": metrics["cache_write_tokens"],
+            "usage_available": metrics["usage_available"],
+            "usage_source": metrics["usage_source"],
+            "usage_latency_ms": int(round((time.monotonic() - started) * 1000)),
+            "model_call_id": actor_id, "attempt": 1, "status": status,
+            "context_window": self._get_context_window(),
+            "model_calls": [{
+                "model_call_id": actor_id, "attempt": 1, "model": self.model,
+                "provider": self._provider, "status": status,
+                "input_tokens": metrics["actual_prompt_tokens"],
+                "output_tokens": metrics["actual_completion_tokens"],
+                "cached_input_tokens": metrics["cached_input_tokens"],
+                "usage_available": metrics["usage_available"],
+                "usage_source": metrics["usage_source"],
+            }],
+        }
+        if auth_failed:
+            yield {
+                "type": "error", "code": "model_authentication",
+                "message": self._tt("模型服务认证失败。", "Model authentication failed."),
+            }
+            return None, True
+        choices = getattr(response, "choices", None)
+        if not choices or getattr(choices[0], "finish_reason", None) != "stop":
+            return None, False
+        content = getattr(getattr(choices[0], "message", None), "content", "")
+        visible, _reasoning = split_reasoning_tags(content if isinstance(content, str) else "")
+        return parse_candidate_contract(
+            visible, allow_boolean_columns=review_values, allow_entity_averages=review_entity_averages,
+            allow_elapsed_horizon=review_elapsed_horizon, allow_partition_rank=review_presentation,
+            review_check=review_check,
+        ), False
+
+    def _candidate_check_note(self, task: str) -> str | None:
+        """Bind pre-query evidence to this turn's single source without fetching more data."""
+        check = getattr(self, "_candidate_review_check", "")
+        if check == POPULATION_COVERAGE_CHECK and len(self._all_sources) == 1:
+            from .coverage_review import requested_population
+
+            evidence = requested_population(task, self._combined_schema)
+            if evidence is not None:
+                self._turn_state()["population_evidence"] = (self._all_sources[0], evidence)
+        if check == TIME_PREDICATES_CHECK and len(self._all_sources) == 1:
+            from .time_predicate_review import time_predicate_evidence
+
+            timing = time_predicate_evidence(task, self._combined_schema or self._schema_cache)
+            if timing is not None:
+                self._turn_state()["time_evidence"] = (self._all_sources[0], timing)
+                return timing.guidance()
+        return CANDIDATE_CHECK_QUERY_NOTES.get(check)
+
+    def _qualified_candidate_review(self, review: dict) -> dict:
+        """Use the same count evidence for query feedback and the submitted candidate."""
+        return qualify_projection_review(
+            review, evidence=self._turn_state().get("projection_evidence"),
+            protect_unknown=getattr(self, "_candidate_review_check", "") == PROJECTION_AUTHORITY_CHECK,
+        )
+
+    def _record_candidate_review(self, shape: dict) -> None:
+        """Keep the executed observation for final audit, but expose only qualified feedback."""
+        review = shape.get("output_review")
+        if not review:
+            return
+        shape["output_review"] = self._qualified_candidate_review(review)
+        key = shape.get("reviewed_statement_key")
+        if key:
+            reviews = self._turn_state().setdefault("candidate_reviews", {})
+            reviews.pop(key, None)
+            reviews[key] = review
+            if len(reviews) > 32:
+                reviews.pop(next(iter(reviews)))
+
+    def _candidate_contract_feedback(self, sql: str) -> str:
+        """Review the exact submitted SQL if its prior execution used a fixed contract."""
+        state = self._turn_state()
+        if state.get("candidate_contract_repair_used"):
+            return ""
+        review = state.get("candidate_reviews", {}).get(candidate_execution_key(sql))
+        if review is None:
+            return ""
+        qualified = self._qualified_candidate_review(review)
+        if qualified is not review:
+            columns = qualified["columns"]
+            state["final_projection_review"] = {
+                key: columns[key] for key in ("status", "expected_count", "actual_count")
+            }
+        return candidate_repair_prompt(qualified)
+
     def _checkpoint_client(self):
         # Compaction has its own retry loop; intercept every actual attempt.
         from types import SimpleNamespace
@@ -848,8 +1023,46 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         )
         identity = str(args.get("artifact_id") or "")
         if identity.startswith("ec_"):
-            return read_evidence_claim(identity, section=args.get("section", "lineage"), **common)
+            result = read_evidence_claim(identity, section=args.get("section", "lineage"), **common)
+            self._grant_claim_result_artifact(identity)
+            return result
         return read_tool_result_artifact(identity, query=args.get("query", ""), **common)
+
+    def _grant_tool_result_artifact(self, artifact) -> None:
+        if not isinstance(artifact, dict):
+            return
+        if artifact.get("type") != "tool_result":
+            return
+        artifact_id = str(artifact.get("artifact_id") or "")
+        if not artifact_id.startswith("tr_"):
+            return
+        grants = self._turn_state().get("grants", [])
+        _remember_turn_tool_result_artifacts(
+            grants, [artifact], session_id=self._session_id
+        )
+
+    def _grant_claim_result_artifact(self, claim_id: str) -> None:
+        """Authorize the tool result referenced by an evidence claim.
+
+        The claim record carries the full result artifact (session, workspace,
+        digest and uri); a minimal id-only grant is rejected by the artifact
+        reader's workspace check. The model naturally pages an ``ec_`` claim,
+        then reads the ``tr_`` result it references.
+        """
+        try:
+            record = _load_evidence_claim(
+                claim_id,
+                runtime=self._workspace_runtime(),
+                workspace_root=(
+                    workspace_manager.root_for_workspace(self._workspace_id)
+                    if self._workspace_id else None
+                ),
+            )
+        except Exception:
+            return
+        self._grant_tool_result_artifact(
+            (record or {}).get("result_artifact") or {}
+        )
 
     def _make_execution_tool_result(self, name, raw, **kwargs):
         self._execution_checkpoint()
@@ -1038,6 +1251,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         self._all_sources = [*self._all_sources, source]
         self._combined_schema = session.get_combined_schema()
         self._schema_cache = self._combined_schema
+        self._schema_cache_question = None
         self._merged_source = session.get_merged_source()
         previews = []
         for entry in meta.get("tables", []):
@@ -2126,6 +2340,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         mcp_catalog_version_seen: str = "",
         tool_result_artifacts: list[dict] | None = None,
         lang: str = "zh",
+        sql_contract_request: str | None = None,
     ) -> Iterator[Dict]:
         """
         Yields event dicts consumed by the Flask SSE stream:
@@ -2158,6 +2373,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         action_name = activation.internal_action
         # UI language for user-facing timeline labels / activity messages.
         self._ui_lang = "en" if str(lang or "zh").lower() == "en" else "zh"
+        self._turn_state()["question"] = user_message
         # Existing guarded business-flow branches use one policy token. It is
         # derived from typed activation rather than accepting a mixed namespace.
         command = command_name or action_name
@@ -2536,6 +2752,24 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             except Exception as exc:
                 log.warning("[skill_discovery] automatic matching failed: %s", exc)
         system = get_system_prompt(_prompt_context)
+        _sql_review_mode = getattr(self, "_sql_review_mode", "") if _has_sources else ""
+        _uses_fixed_query_contract = _sql_review_mode in FIXED_QUERY_CONTRACT_MODES
+        _check_metric_binding = _uses_fixed_query_contract or _sql_review_mode == "metric_binding"
+        if _sql_review_mode:
+            system += "\n\n" + SQL_REVIEW_RULES[_sql_review_mode]
+        _fixed_query_contract = None
+        if _uses_fixed_query_contract and not command:
+            task = user_message if sql_contract_request is None else sql_contract_request
+            self._turn_state()["projection_evidence"] = projection_request_evidence(task)
+            _candidate_note = self._candidate_check_note(task)
+            if _candidate_note:
+                system += "\n\n" + _candidate_note
+            _fixed_query_contract, _contract_auth_failed = yield from self._prepare_candidate_contract(task)
+            if _contract_auth_failed:
+                yield {"type": "done"}
+                return
+            if _fixed_query_contract:
+                system += "\n\n[FIXED QUERY CONTRACT]\n" + json.dumps(_fixed_query_contract, ensure_ascii=False)
         if _activation_prompt:
             system += f"\n\n{_activation_prompt}"
         _instruction_section = load_instruction_section(
@@ -2790,6 +3024,8 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         # then disclose whatever still fails verification.
         _number_gate_retries = 0
         _MAX_NUMBER_GATE_RETRIES = 1
+        _final_answer_gate_retries = 0
+        self._final_answer_gate_retry_count = 0
         for _iteration in range(self.MAX_ITERATIONS):
             self._execution_checkpoint()
             # ── Hard exit guards ──────────────────────────────────────────────
@@ -2800,12 +3036,24 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             # restarts when the job finishes.
             if time.monotonic() - _run_start > _MAX_RUN_SECONDS:
                 log.warning("[run] idle time limit reached (%.0fs)", _MAX_RUN_SECONDS)
-                yield {"type": "text", "content": "分析超时，已终止。请尝试缩小问题范围后重试。"}
+                yield {
+                    "type": "error", "code": "execution_timeout",
+                    "message": self._tt(
+                        "分析超时，已终止。请尝试缩小问题范围后重试。",
+                        "Analysis timed out. Try narrowing the scope and retrying.",
+                    ),
+                }
                 yield {"type": "done"}
                 return
             if _consecutive_errors >= _MAX_CONSECUTIVE_ERRORS:
                 log.warning("[run] %d consecutive tool errors, aborting", _consecutive_errors)
-                yield {"type": "text", "content": "连续工具调用失败，已终止。请检查数据源连接或简化查询。"}
+                yield {
+                    "type": "error", "code": "tool_error_limit",
+                    "message": self._tt(
+                        "连续工具调用失败，已终止。请检查数据源连接或简化查询。",
+                        "Analysis stopped after repeated tool failures. Check the data source or simplify the query.",
+                    ),
+                }
                 yield {"type": "done"}
                 return
 
@@ -2902,6 +3150,12 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             _available_tools = _scope_tool_result_reader(
                 _available_tools, _allowed_tool_result_artifacts,
             )
+            if _sql_review_mode == "entity_grain":
+                _available_tools = with_query_grain_argument(_available_tools)
+            elif _sql_review_mode in ("output_contract", "metric_binding"):
+                _available_tools = with_query_output_argument(
+                    _available_tools, check_metric_binding=_sql_review_mode == "metric_binding",
+                )
             _explicit_team_plan_create = (
                 "计划" in user_message
                 and any(word in user_message for word in ("创建", "新建", "先建", "预览"))
@@ -3797,6 +4051,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                     _tool_t0 = time.monotonic()
                     tool_sources: list[dict] = []
                     tool_artifacts: list[dict] = []
+                    query_result_shape: dict = {}
 
                     # Mark KB as checked if the model explicitly called it
                     if name == "query_knowledge":
@@ -3846,7 +4101,16 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             )
                         elif name == "query_data":
                             tool_result, tool_sources = yield from self._tool_query_data_with_jobs(
-                                args.get("sql", "")
+                                args.get("sql", ""), observe_result=query_result_shape.update,
+                                result_grain=(
+                                    args.get("result_grain") if _sql_review_mode == "entity_grain" else None
+                                ),
+                                result_contract=(
+                                    _fixed_query_contract if _uses_fixed_query_contract
+                                    else args.get("result_contract")
+                                    if _sql_review_mode in ("output_contract", "metric_binding") else None
+                                ),
+                                check_metric_binding=_check_metric_binding,
                             )
                             yield {"type": "data_refs", "refs": tool_sources}
                         elif name == "run_analysis":
@@ -4289,6 +4553,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             self._all_sources = [*self._all_sources, source]
                             self._combined_schema = session.get_combined_schema()
                             self._schema_cache = self._combined_schema
+                            self._schema_cache_question = None
                             self._merged_source = session.get_merged_source()
                             _has_sources = True
                             tool_result = json.dumps({
@@ -5489,6 +5754,27 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                 "message": str(tool_result)[:200],
                                 "used_heuristic": False,
                             }
+                    recovery: dict[str, Any] = {
+                        "sql": str(args.get("sql", ""))[:4000]
+                        if name in {"query_data", "create_analysis_table"} else "",
+                    }
+                    query_diagnostics = None
+                    if query_result_shape and envelope.ok:
+                        query_result_shape["artifact_preview_limited"] = envelope.data != tool_result
+                        if _uses_fixed_query_contract:
+                            query_result_shape["query_contract_origin"] = "frozen" if _fixed_query_contract else "unknown"
+                            self._record_candidate_review(query_result_shape)
+                        recovery["query_result_shape"] = query_result_shape
+                        grain_review = query_result_shape.get("grain_review")
+                        output_review = query_review_for_model(query_result_shape)
+                        if _sql_review_mode == "entity_grain" and grain_review:
+                            query_diagnostics = {
+                                "rows_returned": query_result_shape["rows_returned"],
+                                "coverage": query_result_shape["coverage"],
+                                "grain_review": grain_review,
+                            }
+                        elif output_review and (_sql_review_mode == "output_contract" or _check_metric_binding):
+                            query_diagnostics = {"output_review": output_review}
                     yield {
                         "type": "tool_audit",
                         "tool": name,
@@ -5502,17 +5788,17 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         "args_preview": envelope.debug.get("args_preview", {}),
                         "validation": _audit_validation,
                         "mcp_summary_contract": envelope.debug.get("mcp_summary_contract"),
-                        "recovery": {
-                            "sql": str(args.get("sql", ""))[:4000]
-                            if name in {"query_data", "create_analysis_table"} else "",
-                        },
+                        "recovery": recovery,
                     }
                     if envelope.ok:
                         _successful_tool_names.add(name)
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tc.id,
-                        "content": envelope.to_model_text(),
+                        "content": (
+                            envelope.to_model_text(query_diagnostics=query_diagnostics)
+                            if query_diagnostics else envelope.to_model_text()
+                        ),
                     })
                     hook_events, hook_prompts = self._run_post_tool_hooks(name, args, envelope)
                     for hook_event in hook_events:
@@ -5610,6 +5896,34 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         messages.append({"role": "assistant", "content": full_content})
                         _force_propose = True
                         continue
+
+                # App/evaluation-specific output contract gate. The base class
+                # returns an empty prompt, preserving normal product behavior.
+                _final_answer_prompt = self._final_answer_quality_prompt(full_content)
+                _projection_review = self._turn_state().pop("final_projection_review", None)
+                if _projection_review is not None:
+                    yield {"type": "output_projection_review", **_projection_review}
+                if (
+                    _final_answer_prompt
+                    and _final_answer_gate_retries < self.FINAL_ANSWER_GATE_RETRIES
+                ):
+                    _final_answer_gate_retries += 1
+                    self._final_answer_gate_retry_count = _final_answer_gate_retries
+                    if _uses_fixed_query_contract and _final_answer_prompt.startswith(REPAIR_PREFIX):
+                        self._turn_state()["candidate_contract_repair_used"] = True
+                        yield {"type": "output_contract_repair"}
+                    messages.extend([
+                        {"role": "assistant", "content": full_content},
+                        {"role": "user", "content": _final_answer_prompt},
+                    ])
+                    yield {
+                        "type": "agent_activity",
+                        "message": self._tt(
+                            "正在核对最终答案契约…",
+                            "Verifying final answer contract…",
+                        ),
+                    }
+                    continue
 
                 # ── Numeric provenance gate ───────────────────────────────────
                 # Data-derived numbers in the final answer must trace back to
@@ -5734,7 +6048,10 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             return
         log.warning("[run] max iterations reached  model=%s", self.model)
         yield {
-            "type": "text",
-            "content": "分析完成（已达到最大工具调用次数）。Analysis complete (max iterations reached).",
+            "type": "error", "code": "iteration_limit",
+            "message": self._tt(
+                "已达到最大分析轮数，本次分析未完成。请缩小问题范围后重试。",
+                "Analysis did not finish within the iteration limit. Try narrowing the scope.",
+            ),
         }
         yield {"type": "done"}

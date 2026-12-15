@@ -10,6 +10,7 @@ from typing import List, Tuple
 import pandas as pd
 
 MAX_DISPLAY_ROWS = 200   # max rows shown to the LLM in query results
+MAX_DISPLAY_COLUMNS = 30
 
 
 class DataSource:
@@ -85,7 +86,7 @@ class DataSource:
             return "Query returned no results."
         total = len(df)
         preview = df.head(MAX_DISPLAY_ROWS)
-        text = preview.to_string(index=False, max_cols=30)
+        text = preview.to_string(index=False, max_cols=MAX_DISPLAY_COLUMNS)
         if total > MAX_DISPLAY_ROWS:
             text += f"\n\n... showing {MAX_DISPLAY_ROWS} of {total} rows"
         return text
