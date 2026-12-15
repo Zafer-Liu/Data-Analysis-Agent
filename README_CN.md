@@ -27,6 +27,7 @@
   <a href="#demo">动态演示</a> ·
   <a href="#quick-start">快速开始</a> ·
   <a href="#capabilities">核心能力</a> ·
+  <a href="#benchmarks">基准评测</a> ·
   <a href="#install">安装说明</a> ·
   <a href="https://sage-agent.online/">官网</a> ·
   <a href="https://github.com/Zafer-Liu/Data-Analysis-Agent/releases/latest">Releases</a>
@@ -83,6 +84,23 @@
 
 ---
 
+<a id="benchmarks"></a>
+
+## 📊 基准评测
+
+在 **BIRD Mini-Dev 2026（SQLite）** 全部 500 道题中，智析 Agent 搭配 `deepseek-v4.1-flash-mb`，通过查询表结构和执行 SQL，**答对 395 题，执行准确率为 79.0%**。评测覆盖 11 个数据库，28 个未正常完成的任务全部计错。
+
+| 评测 | 成绩 | 范围 |
+| --- | ---: | --- |
+| [BIRD Mini-Dev 2026](./benchmarks/bird-mini-dev-2026-sqlite/README.md) | **79.0%**（395/500） | SQLite 全部查询题，每题一次 |
+| [LiveSQLBench Base-Lite](./benchmarks/README.md#livesqlbench) | **38.2%**（68/178） | SQLite 纯 SQL 查询子集，直接提供公开知识，不含管理任务 |
+
+以上是项目自测成绩，不代表官方排名。BIRD 内部评分器记录的 80.6% 包含 8 个运行报错但 SQL 命中的任务；公开成绩不计这 8 题的得分，也不纳入后续补测。
+
+[完整评测报告](./benchmarks/README.md#zh) · [BIRD 预测文件与离线核分方法](./benchmarks/bird-mini-dev-2026-sqlite/README.md#reproduce-the-score-without-a-model)
+
+---
+
 <a id="quick-start"></a>
 
 ## 快速开始
@@ -129,6 +147,7 @@ python app.py
 
 - [赞助商](#sponsors)
 - [核心能力](#capabilities)
+- [基准评测](#benchmarks)
 - [安装说明](#install)
 - [斜杠命令](#commands)
 - [使用示例](#examples)

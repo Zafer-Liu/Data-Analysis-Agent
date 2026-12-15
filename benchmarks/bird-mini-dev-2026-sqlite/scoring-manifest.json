@@ -1,0 +1,129 @@
+{
+  "benchmark": "BIRD Mini-Dev 2026",
+  "dialect": "SQLite",
+  "evaluated_on": "2026-12-14",
+  "code_commit": "843a41c6e57fce42dfffb801e0ef895106872468",
+  "split": "data/mini_dev_sqlite.jsonl",
+  "dataset": "birdsql/bird_mini_dev",
+  "dataset_revision": "5b256b5a9c17478f06ed6912612e9a14d17065c8",
+  "dataset_sha256": "926af2a0d1b47e5d0d15a7aa8a34d4721007f4550a881555b6a89496b54a2606",
+  "databases_sha256": {
+    "california_schools": "c0903eec662e63068fd1d14403d3d6c1d473287fc10c4356333ea58f878db983",
+    "card_games": "c98bdb57fe7474da798b407785544b9af0daaad5d61fd21e2a73309493bc1227",
+    "codebase_community": "92101be6d2a9f6adceea59d38f6d1c556087f9eea1432432a21268cb1348036d",
+    "debit_card_specializing": "b3d149ad05746dbbe5116e229e17e18f09c39db43cf117d9ef3441753608b691",
+    "european_football_2": "f72f5c9b990371417288a67b27a02e601ef904d45525c2c9f7931fb01001c536",
+    "financial": "d15d89cdb068a202b6f2b99342af44dffc1d52545b39ceaf62efdc0ba570101e",
+    "formula_1": "79770caf966707e35516fa566e24b40ae515c74ec1ec4631235245645b87b24d",
+    "student_club": "eb89bcfe97eefa386a27904ec5aa15159811a7eac894ec659a36e48fa9f76b77",
+    "superhero": "75e94a2c3236ee3bb2c01fb97a1c4b4c1c269bcefd4eab1d04be323d2d0825b1",
+    "thrombosis_prediction": "87583183c3dc472fba04de702965560a9d7c0a548836613f242317e0eeb83f00",
+    "toxicology": "4df4094208e0799d5e5f0e2b5bc5c415cf87b1208ebaf8f4c14c7af445b682c5"
+  },
+  "sqlite_version": "3.53.1",
+  "predictions_file": "sqlite-predictions.jsonl",
+  "predictions_sha256": "20dfefa412d9703fc006a4530108cc01931aa6648094d791bd7e3589ad31a827",
+  "selection": "Return the first-run declared SQL for every normally completed, executed submission; null for every failed or timed-out turn. No replacements.",
+  "reference_comparator": {
+    "repo": "bird-bench/mini_dev",
+    "revision": "1c49a375e76c471e218564da3f4617513d33e371",
+    "function": "evaluation/evaluation_ex.py:calculate_ex",
+    "rule": "set of result tuples, exact equality; null submissions score zero"
+  },
+  "inference": {
+    "provider": "ModelBest",
+    "model": "deepseek-v4.1-flash-mb",
+    "temperature": 0,
+    "max_iterations": 30,
+    "turn_budget_seconds": 300,
+    "statement_timeout_seconds": 30,
+    "repeats": 1,
+    "whole_case_retries": 0,
+    "max_final_sql_repairs": 2,
+    "context_tokens": 128000,
+    "max_output_tokens": 8192,
+    "thinking": false,
+    "has_database_tools": true,
+    "has_external_kb": false
+  },
+  "expected": {
+    "n": 500,
+    "submitted": 472,
+    "matches": 395,
+    "ex_percent": 79.0,
+    "by_difficulty": {
+      "challenging": {
+        "n": 460,
+        "submitted": 436,
+        "matches": 365
+      },
+      "moderate": {
+        "n": 32,
+        "submitted": 29,
+        "matches": 23
+      },
+      "simple": {
+        "n": 8,
+        "submitted": 7,
+        "matches": 7
+      }
+    },
+    "by_database": {
+      "california_schools": {
+        "n": 49,
+        "submitted": 40,
+        "matches": 33
+      },
+      "card_games": {
+        "n": 69,
+        "submitted": 59,
+        "matches": 51
+      },
+      "codebase_community": {
+        "n": 31,
+        "submitted": 31,
+        "matches": 24
+      },
+      "debit_card_specializing": {
+        "n": 14,
+        "submitted": 13,
+        "matches": 11
+      },
+      "european_football_2": {
+        "n": 31,
+        "submitted": 30,
+        "matches": 27
+      },
+      "financial": {
+        "n": 46,
+        "submitted": 45,
+        "matches": 41
+      },
+      "formula_1": {
+        "n": 55,
+        "submitted": 52,
+        "matches": 43
+      },
+      "student_club": {
+        "n": 37,
+        "submitted": 37,
+        "matches": 31
+      },
+      "superhero": {
+        "n": 50,
+        "submitted": 48,
+        "matches": 36
+      },
+      "thrombosis_prediction": {
+        "n": 86,
+        "submitted": 85,
+        "matches": 72
+      },
+      "toxicology": {
+        "n": 32,
+        "submitted": 32,
+        "matches": 26
+      }
+    }
+  }
+}

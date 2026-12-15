@@ -27,6 +27,7 @@
   <a href="#demo">Demo</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#capabilities">Capabilities</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
   <a href="#install">Installation</a> ·
   <a href="https://sage-agent.online/">Website</a> ·
   <a href="https://github.com/Zafer-Liu/Data-Analysis-Agent/releases/latest">Releases</a>
@@ -83,6 +84,23 @@ Thank you to DolOffer for supporting this project! DolOffer is a platform focuse
 
 ---
 
+<a id="benchmarks"></a>
+
+## 📊 Benchmarks
+
+On **BIRD Mini-Dev 2026 (SQLite)**, Data Analysis Agent answered **395 of 500 questions correctly (79.0% EX)** using `deepseek-v4.1-flash-mb`. The agent inspected schemas and executed SQL against 11 databases. All 28 unfinished runs counted as failures.
+
+| Evaluation | Result | Scope |
+| --- | ---: | --- |
+| [BIRD Mini-Dev 2026](./benchmarks/bird-mini-dev-2026-sqlite/README.md) | **79.0%** (395/500) | All SQLite questions, one attempt each |
+| [LiveSQLBench Base-Lite](./benchmarks/README.md#livesqlbench) | **38.2%** (68/178) | SQLite query subset with supplied knowledge; no management tasks |
+
+These are self-reported results, not official rankings. The internal BIRD scorer recorded 80.6% including eight matches from failed turns. The reported 79.0% excludes those matches and all post-run retests.
+
+[Evaluation report](./benchmarks/README.md) · [BIRD predictions and offline verification](./benchmarks/bird-mini-dev-2026-sqlite/README.md#reproduce-the-score-without-a-model)
+
+---
+
 <a id="quick-start"></a>
 
 ## Quick start
@@ -129,6 +147,7 @@ Optional machine-learning, deep-learning, packaging, and test dependencies live 
 
 - [Sponsors](#sponsors)
 - [Capabilities](#capabilities)
+- [Benchmarks](#benchmarks)
 - [Installation](#install)
 - [Slash commands](#commands)
 - [Examples](#examples)
