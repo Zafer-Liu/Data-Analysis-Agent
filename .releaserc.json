@@ -54,7 +54,7 @@
       {
         "verifyReleaseCmd": "node -e \"const fs=require('node:fs');if(process.env.SR_DRY_RUN_OUTPUT){fs.appendFileSync(process.env.SR_DRY_RUN_OUTPUT,'should_release=true\\nnext_version=${nextRelease.version}\\nnext_tag=${nextRelease.gitTag}\\n');}\"",
         "prepareCmd": "pwsh -NoLogo -NoProfile -File scripts/update-frontend-version.ps1 -Version ${nextRelease.version}",
-        "successCmd": "node -e \"const fs=require('node:fs');if(process.env.SR_RELEASE_OUTPUT){fs.appendFileSync(process.env.SR_RELEASE_OUTPUT,'release_published=true\\nrelease_version=${nextRelease.version}\\nrelease_tag=${nextRelease.gitTag}\\n');}\""
+        "successCmd": "node -e \"const fs=require('node:fs');if(process.env.SR_RELEASE_OUTPUT){fs.appendFileSync(process.env.SR_RELEASE_OUTPUT,'release_published=true\\nrelease_version=${nextRelease.version}\\nrelease_tag=${nextRelease.gitTag}\\nrelease_id=${Number(releases.find(r => r.pluginName === '@semantic-release/github')?.id)}\\n');}\""
       }
     ],
     [

@@ -17,9 +17,13 @@ jobs:
     name: Public runtime contracts
     runs-on: ubuntu-latest
     env:
-      BAA_DATA_DIR: ${{ runner.temp }}/baa-quality-python
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
+      - name: Isolate Python runtime data
+        run: |
+          data_dir="$RUNNER_TEMP/baa-quality-python"
+          mkdir -p "$data_dir"
+          printf 'BAA_DATA_DIR=%s\n' "$data_dir" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:

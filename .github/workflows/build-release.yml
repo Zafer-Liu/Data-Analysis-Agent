@@ -9,7 +9,12 @@ on:
         type: boolean
         default: false
       version:
-        description: "Optional manual version without v prefix (e.g. 1.5.3); leave empty for Semantic Release"
+        description: "Optional manual test package version without v prefix (e.g. 1.5.3)"
+        required: false
+        type: string
+        default: ""
+      resume_draft_id:
+        description: "Rebuild and publish an empty Semantic Release draft by ID (main only; leave version blank)"
         required: false
         type: string
         default: ""
@@ -48,20 +53,32 @@ jobs:
       should_release: ${{ steps.check.outputs.should_release }}
       next_version: ${{ steps.check.outputs.next_version }}
       next_tag: ${{ steps.check.outputs.next_tag }}
+      resume_sha: ${{ steps.check.outputs.resume_sha }}
+      resume_id: ${{ steps.check.outputs.resume_id }}
     steps:
       - name: Determine release mode
         id: route
         shell: bash
+        env:
+          MANUAL_VERSION: ${{ inputs.version }}
+          DRAFT_ID: ${{ inputs.resume_draft_id }}
         run: |
-          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            tag="${GITHUB_REF_NAME}"
-            version="${tag#v}"
+          if [[ -n "$DRAFT_ID" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main || -n "$MANUAL_VERSION" || ! "$DRAFT_ID" =~ ^[1-9][0-9]{0,14}$ ]]; then
+              echo "Resume requires main, a numeric draft ID and no manual version." >&2
+              exit 2
+            fi
+            echo "mode=resume" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "mode=tag" >> "$GITHUB_OUTPUT"
-            echo "next_version=$version" >> "$GITHUB_OUTPUT"
-            echo "next_tag=$tag" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.version }}" ]; then
-            version="${{ inputs.version }}"
-            version="${version#v}"
+            echo "next_version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "next_tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$MANUAL_VERSION" ]]; then
+            version="${MANUAL_VERSION#v}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+              echo "Invalid package version" >&2
+              exit 2
+            fi
             echo "mode=manual" >> "$GITHUB_OUTPUT"
             echo "next_version=$version" >> "$GITHUB_OUTPUT"
             echo "next_tag=v$version" >> "$GITHUB_OUTPUT"
@@ -70,7 +87,7 @@ jobs:
           fi
 
       - uses: actions/checkout@v7
-        if: steps.route.outputs.mode == 'auto'
+        if: steps.route.outputs.mode == 'auto' || steps.route.outputs.mode == 'resume'
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -92,13 +109,35 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          DRAFT_ID: ${{ inputs.resume_draft_id }}
+          NEXT_TAG: ${{ steps.route.outputs.next_tag }}
+          NEXT_VERSION: ${{ steps.route.outputs.next_version }}
         run: |
           mode="${{ steps.route.outputs.mode }}"
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          if [ "$mode" != "auto" ]; then
+          if [[ "$mode" == resume ]]; then
+            # A prior run already pushed a version commit and tag. Never cut a new one here.
+            tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" \
+              --jq 'select(.draft and (.prerelease | not) and (.assets | length == 0)) | .tag_name')
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$tag" != "$(git describe --tags --match 'v[0-9]*' --abbrev=0 HEAD)" ]]; then
+              echo "Expected an empty, unpublished draft for the latest release tag on main." >&2
+              exit 2
+            fi
+            sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+            git merge-base --is-ancestor "$sha" HEAD
+            if [[ "$(git log -1 --format=%s "$sha")" != "chore(release): $tag [skip ci]" ]]; then
+              echo "Tag does not point to the Semantic Release version commit." >&2
+              exit 2
+            fi
+            echo "resume_sha=$sha" >> "$GITHUB_OUTPUT"
+            echo "resume_id=$DRAFT_ID" >> "$GITHUB_OUTPUT"
+            NEXT_TAG="$tag"
+            NEXT_VERSION="${tag#v}"
+          fi
+          if [[ "$mode" != auto ]]; then
             echo "should_release=true" >> "$GITHUB_OUTPUT"
-            echo "next_version=${{ steps.route.outputs.next_version }}" >> "$GITHUB_OUTPUT"
-            echo "next_tag=${{ steps.route.outputs.next_tag }}" >> "$GITHUB_OUTPUT"
+            echo "next_version=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
+            echo "next_tag=$NEXT_TAG" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -131,6 +170,8 @@ jobs:
             name: macOS Intel x64
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.analyze.outputs.resume_sha || github.sha }}
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -172,7 +213,7 @@ jobs:
       issues: write
       pull-requests: write
     outputs:
-      release_id: ${{ steps.resolve.outputs.release_id }}
+      release_id: ${{ steps.run.outputs.release_id }}
       release_tag: ${{ steps.run.outputs.release_tag }}
       release_version: ${{ steps.run.outputs.release_version }}
     steps:
@@ -204,32 +245,12 @@ jobs:
           out_file="$RUNNER_TEMP/sr-release.out"
           rm -f "$out_file"
           SR_RELEASE_OUTPUT="$out_file" node "$RUNNER_TEMP/semantic-release/node_modules/semantic-release/bin/semantic-release.js"
-          if [ -f "$out_file" ]; then
-            cat "$out_file" >> "$GITHUB_OUTPUT"
+          # The publish plugin returns the draft ID before the list API necessarily sees it.
+          if [[ ! -s "$out_file" ]] || ! grep -Eq '^release_id=[1-9][0-9]+$' "$out_file"; then
+            echo "Semantic Release did not return a GitHub draft ID." >&2
+            exit 1
           fi
-
-      - name: Resolve draft release ID
-        id: resolve
-        if: steps.run.outputs.release_tag != ''
-        uses: actions/github-script@v8
-        env:
-          RELEASE_TAG: ${{ steps.run.outputs.release_tag }}
-        with:
-          github-token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
-          script: |
-            const { owner, repo } = context.repo;
-            const tag = process.env.RELEASE_TAG;
-            const releases = await github.paginate(github.rest.repos.listReleases, {
-              owner,
-              repo,
-              per_page: 100,
-            });
-            const release = releases.find(item => item.tag_name === tag);
-            if (!release) {
-              throw new Error(`Could not find draft release created by semantic-release: ${tag}`);
-            }
-            core.setOutput('release_id', String(release.id));
-            core.info(`Created draft release ${release.html_url} (id=${release.id})`);
+          cat "$out_file" >> "$GITHUB_OUTPUT"
 
   build-windows:
     name: Build Windows installer
@@ -246,7 +267,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.semantic-release.outputs.release_tag || github.ref }}
+          ref: ${{ needs.analyze.outputs.resume_sha || needs.semantic-release.outputs.release_tag || github.ref }}
       - uses: pnpm/action-setup@v6
         with:
           version: 11.7.0
@@ -336,7 +357,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.semantic-release.outputs.release_tag || github.ref }}
+          ref: ${{ needs.analyze.outputs.resume_sha || needs.semantic-release.outputs.release_tag || github.ref }}
       - uses: pnpm/action-setup@v6
         with:
           version: 11.7.0
@@ -418,33 +439,31 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      RELEASE_ID: ${{ needs.analyze.outputs.resume_id || needs.semantic-release.outputs.release_id }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.semantic-release.outputs.release_tag || github.ref }}
+          ref: ${{ needs.analyze.outputs.resume_sha || needs.semantic-release.outputs.release_tag || github.ref }}
       - uses: actions/download-artifact@v8
         with:
           path: release-artifacts
       - name: Resolve release tag
         shell: bash
+        env:
+          MODE: ${{ needs.analyze.outputs.mode }}
+          TAG: ${{ needs.semantic-release.outputs.release_tag || needs.analyze.outputs.next_tag }}
         run: |
-          mode="${{ needs.analyze.outputs.mode }}"
-          if [ "$mode" = "auto" ]; then
-            tag="${{ needs.semantic-release.outputs.release_tag }}"
-            draft_flag=""
-          elif [ "$mode" = "manual" ]; then
-            tag="${{ needs.analyze.outputs.next_tag }}"
-            draft_flag="--draft"
-          else
-            tag="${GITHUB_REF_NAME}"
-            draft_flag=""
-          fi
-          if [ -z "$tag" ] || [ "$tag" = "main" ]; then
-            echo "Cannot resolve release tag (tag='$tag')" >&2
+          if [[ -z "$TAG" || "$TAG" == main ]]; then
+            echo "Cannot resolve release tag" >&2
             exit 2
           fi
-          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
-          echo "RELEASE_MODE=$mode" >> "$GITHUB_ENV"
+          draft_flag=""
+          if [[ "$MODE" == manual ]]; then
+            draft_flag="--draft"
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "RELEASE_MODE=$MODE" >> "$GITHUB_ENV"
           echo "DRAFT_FLAG=$draft_flag" >> "$GITHUB_ENV"
       - name: Verify release artifact boundary
         shell: bash
@@ -498,9 +517,23 @@ jobs:
             exit 2
           fi
 
-          if [ "$RELEASE_MODE" = "auto" ]; then
-            # Preserve the Semantic Release changelog body; only upload installers.
-            gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          if [[ "$RELEASE_MODE" == auto || "$RELEASE_MODE" == resume ]]; then
+            # Do not rewrite release notes or overwrite assets of a different release.
+            [[ "$RELEASE_ID" =~ ^[1-9][0-9]+$ ]]
+            draft_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+              --jq 'select(.draft and (.prerelease | not) and (.assets | length == 0)) | .tag_name')
+            if [[ "$draft_tag" != "$RELEASE_TAG" ]]; then
+              echo "Expected the original empty draft for $RELEASE_TAG." >&2
+              exit 2
+            fi
+            [[ "${#files[@]}" -eq 3 ]]
+            for installer in BusinessAnalyticsAgent-Windows-x64.exe BusinessAnalyticsAgent-macOS-{arm64,x64}.dmg; do
+              if [[ ! -s "release-upload/$installer" ]]; then
+                echo "Missing or empty installer: $installer" >&2
+                exit 2
+              fi
+            done
+            gh release upload "$RELEASE_TAG" "${files[@]}"
           else
             notes="Unsigned Business Analytics Agent desktop test packages. Do not treat these artifacts as signed or notarized releases."
             if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
@@ -522,16 +555,34 @@ jobs:
             fi
           fi
       - name: Publish Semantic Release draft
-        if: needs.analyze.outputs.mode == 'auto' && needs.semantic-release.outputs.release_id != ''
+        if: needs.analyze.outputs.mode == 'auto' || needs.analyze.outputs.mode == 'resume'
         uses: actions/github-script@v8
         env:
-          RELEASE_ID: ${{ needs.semantic-release.outputs.release_id }}
-          RELEASE_TAG: ${{ needs.semantic-release.outputs.release_tag }}
+          RESUME_SHA: ${{ needs.analyze.outputs.resume_sha }}
         with:
           github-token: ${{ secrets.RELEASE_TOKEN || github.token }}
           script: |
+            const fs = require('node:fs');
             const { owner, repo } = context.repo;
             const release_id = Number(process.env.RELEASE_ID);
+            const tag = process.env.RELEASE_TAG;
+            if (process.env.RESUME_SHA) {
+              const { data: ref } = await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` });
+              if (ref.object.sha !== process.env.RESUME_SHA) throw new Error('Release tag moved during recovery');
+            }
+            const files = fs.readdirSync('release-upload');
+            // The release API may not show a just-uploaded asset immediately.
+            for (let attempt = 0; ; attempt++) {
+              const { data: draft } = await github.rest.repos.getRelease({ owner, repo, release_id });
+              if (!draft.draft || draft.prerelease || draft.tag_name !== tag) {
+                throw new Error('Release is no longer the expected draft');
+              }
+              if (files.length === 3 && draft.assets.length === files.length && files.every(name =>
+                draft.assets.some(a => a.name === name && a.state === 'uploaded' &&
+                  a.size === fs.statSync(`release-upload/${name}`).size))) break;
+              if (attempt >= 4) throw new Error('The uploaded installers do not match the three local packages');
+              await new Promise(resolve => setTimeout(resolve, 3000));
+            }
             const { data } = await github.rest.repos.updateRelease({
               owner,
               repo,
