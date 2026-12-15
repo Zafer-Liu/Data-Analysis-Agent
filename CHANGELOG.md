@@ -2,6 +2,13 @@
 
 All notable changes to Business Analytics Agent are documented in this file.
 
+## [1.6.0](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.5.3...v1.6.0) (2026-12-15)
+
+### Features
+
+* **agent:** select relevant schemas and review executed SQL against query requirements ([89997b7](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/89997b7c08d97d47d6911a9c8f3c82a4126679d2))
+* **evaluation:** add agent-based SQLite evaluation for BIRD and LiveSQLBench ([843a41c](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/843a41c6e57fce42dfffb801e0ef895106872468))
+
 ## [1.5.3](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.5.2...v1.5.3) (2026-12-07)
 
 ### Bug Fixes
