@@ -23,7 +23,7 @@
 </div>
 
 <p align="center">
-  <a href="#sponsors">Sponsors</a> ·
+  <a href="#sponsors">Become a sponsor</a> ·
   <a href="#demo">Demo</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#capabilities">Capabilities</a> ·
@@ -40,17 +40,9 @@
 
 <a id="sponsors"></a>
 
-## 🙏 Sponsors
+## 🤝 Looking for sponsors
 
-Thank you to the sponsors supporting this project!
-
-### ☁️ Sponsored by DolOffer
-
-<p align="center"><a href="https://doloffer.com/"><img src="./Information/assets/DolOffer.png" alt="DolOffer logo" height="80" /></a></p>
-
-Thank you to DolOffer for supporting this project! DolOffer is a platform focused on digital product recommendations and deal sharing, helping users quickly discover useful tools, services, and limited-time offers. The platform provides popular subscription services such as YouTube Premium, Claude, ChatGPT Plus, Spotify, Apple Music, and more, with prices as low as 30% of the official price or even lower. All services are genuine, stable, and backed by reliable after-sales support. Register through our exclusive link and use the coupon code **AI8888** when topping up to enjoy an additional 10% discount.
-
-👉 **[Learn more](https://github.com/Doloffer-g/guide)**
+We welcome individuals and teams who want to support development and database benchmarking. [Get in touch about sponsorship](mailto:rusboldtshanti34@gmail.com?subject=Data%20Analysis%20Agent%20sponsorship).
 
 ---
 
@@ -88,9 +80,13 @@ Thank you to DolOffer for supporting this project! DolOffer is a platform focuse
 
 ## 📊 Benchmarks
 
-Data Analysis Agent achieved **79.0% execution accuracy (395/500)** on [BIRD Mini-Dev 2026 (SQLite)](./benchmarks/bird-mini-dev-2026-sqlite/README.md) using `deepseek-v4.1-flash`. The agent inspected schemas and ran SQL across 11 databases, with one attempt per question.
+On [BIRD Mini-Dev 2026 (SQLite)](./benchmarks/bird-mini-dev-2026-sqlite/README.md), Data Analysis Agent with `deepseek-v4.1-flash` achieved **79.0% execution accuracy (395/500)**, 18 percentage points above the [published fixed-prompt baseline](https://huggingface.co/datasets/birdsql/bird_mini_dev/blob/5b256b5a9c17478f06ed6912612e9a14d17065c8/README.md).
 
-This is a self-reported result, not an official ranking. All 28 unfinished runs counted as incorrect, including eight that produced a matching query result. No retests contributed to the score.
+[![BIRD SQLite execution accuracy: Data Analysis Agent 79.0%, fixed prompts 61.0%. The two runs used different tools and inference budgets.](./benchmarks/assets/bird-sqlite-ex.svg)](./benchmarks/README.md)
+
+The agent inspected schemas, ran SQL and reviewed results. It answered **365 of 460 Challenging questions** correctly and scored at least 70% on **10 of 11 databases**.
+
+This is a self-reported result, not an official ranking. Tool access and inference budgets differed, so the gap does not isolate the agent’s contribution. Only the first attempt counted, and all 28 unfinished runs scored zero.
 
 [Evaluation report](./benchmarks/README.md) · [BIRD predictions and offline verification](./benchmarks/bird-mini-dev-2026-sqlite/README.md#reproduce-the-score-without-a-model)
 
@@ -140,7 +136,7 @@ Optional machine-learning, deep-learning, packaging, and test dependencies live 
 <details>
 <summary>Table of contents</summary>
 
-- [Sponsors](#sponsors)
+- [Become a sponsor](#sponsors)
 - [Capabilities](#capabilities)
 - [Benchmarks](#benchmarks)
 - [Installation](#install)

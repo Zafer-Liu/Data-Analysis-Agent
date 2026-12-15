@@ -23,7 +23,7 @@
 </div>
 
 <p align="center">
-  <a href="#sponsors">赞助商</a> ·
+  <a href="#sponsors">赞助合作</a> ·
   <a href="#demo">动态演示</a> ·
   <a href="#quick-start">快速开始</a> ·
   <a href="#capabilities">核心能力</a> ·
@@ -40,17 +40,9 @@
 
 <a id="sponsors"></a>
 
-## 🙏 赞助商
+## 🤝 寻找赞助商中
 
-感谢以下赞助商对本项目的支持！
-
-### ☁️ 赞助 · Sponsored by DolOffer
-
-<div align="center"><a href="https://doloffer.com/"><img src="./Information/assets/DolOffer.png" alt="DolOffer logo" height="80" /></a></div>
-
-感谢 DolOffer 对本项目的支持！DolOffer 是一个专注于数字产品推荐与优惠分享的平台，帮助用户快速发现值得关注的工具、服务和限时福利。平台提供 YouTube Premium、Claude、ChatGPT Plus、Spotify、Apple Music 等多种热门订阅服务，价格低至官方价的 3 折甚至更低，正版稳定，售后无忧。现在通过我们的专属链接注册，并在充值时输入优惠码 **AI8888**，即可额外享受 9 折优惠。
-
-👉 **[了解更多](https://github.com/Doloffer-g/guide)**
+欢迎个人和团队支持智析 Agent 的持续开发与数据库评测。[联系作者洽谈赞助](mailto:rusboldtshanti34@gmail.com?subject=%E6%99%BA%E6%9E%90%20Agent%20%E8%B5%9E%E5%8A%A9%E5%90%88%E4%BD%9C)。
 
 ---
 
@@ -88,9 +80,13 @@
 
 ## 📊 基准评测
 
-智析 Agent 搭配 `deepseek-v4.1-flash`，在 [BIRD Mini-Dev 2026（SQLite）](./benchmarks/bird-mini-dev-2026-sqlite/README.md) 上取得 **79.0% 的执行准确率（395/500）**。评测覆盖 11 个数据库，Agent 通过查看表结构和执行 SQL 作答，每题一次。
+智析 Agent 搭配 `deepseek-v4.1-flash`，在 [BIRD Mini-Dev 2026（SQLite）](./benchmarks/bird-mini-dev-2026-sqlite/README.md) 上取得 **79.0% 的执行准确率（395/500）**，比[官方数据卡公布的固定提示基线](https://huggingface.co/datasets/birdsql/bird_mini_dev/blob/5b256b5a9c17478f06ed6912612e9a14d17065c8/README.md)高 **18 个百分点**。
 
-这是项目自测成绩，不代表官方排名。28 个未正常完成的任务全部计错，包括 8 个查询结果正确但运行报错的任务。后续补测不计入成绩。
+[![BIRD SQLite 执行准确率：智析 Agent 79.0%，固定提示基线 61.0%。两种方案的工具和推理预算不同。](./benchmarks/assets/bird-sqlite-ex-zh.svg)](./benchmarks/README.md#zh)
+
+智析 Agent 通过查看表结构、执行 SQL 和复核结果作答，在 460 道高难度题（Challenging）中**答对 365 道**。按数据库分别统计，**11 个库中有 10 个**的执行准确率达到或超过 70%。
+
+这是项目自测成绩，不代表官方排名。两种方案的工具和推理预算不同，不能把分差全部归因于 Agent。每题只计首轮，28 个未完成任务全部计错。
 
 [完整评测报告](./benchmarks/README.md#zh) · [BIRD 预测文件与离线核分方法](./benchmarks/bird-mini-dev-2026-sqlite/README.md#reproduce-the-score-without-a-model)
 
@@ -140,7 +136,7 @@ python app.py
 <details>
 <summary>完整目录</summary>
 
-- [赞助商](#sponsors)
+- [赞助合作](#sponsors)
 - [核心能力](#capabilities)
 - [基准评测](#benchmarks)
 - [安装说明](#install)

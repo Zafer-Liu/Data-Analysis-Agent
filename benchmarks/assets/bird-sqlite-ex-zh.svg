@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="340" viewBox="0 0 800 340" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">BIRD Mini-Dev 2026 SQLite 执行准确率：79.0% 对比 61.0%</title>
+  <desc id="desc">智析 Agent 在 500 题中答对 395 题，比官方数据卡中 DeepSeek-V4.1-Flash 的固定提示基线高 18 个百分点。项目使用多轮调用和 SQL 工具，两次评测的推理预算不同。</desc>
+  <style>
+    svg { font-family: system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+    text { fill: #182337; }
+    .canvas { fill: #fff; stroke: #d8e1ec; }
+    .secondary { fill: #516179; font-size: 17px; }
+    .grid { stroke: #e1e7ef; }
+    .axis { stroke: #a2afc0; }
+    .agent { fill: #257de0; }
+    .reference { fill: #77869b; }
+    .label { font-size: 20px; font-weight: 600; }
+    .score { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .row:hover .bar, .row:focus .bar { opacity: .85; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f0f6fc; }
+      .canvas { fill: #0d1117; stroke: #303c4f; }
+      .secondary { fill: #a0aec2; }
+      .grid { stroke: #293446; }
+      .axis { stroke: #617089; }
+      .agent { fill: #338ced; }
+      .reference { fill: #8191a7; }
+    }
+    @media print, (forced-colors: active) {
+      .canvas { fill: white; stroke: gray; }
+      text, .secondary, .agent { fill: black; }
+      .reference { fill: url(#hatch); }
+    }
+  </style>
+  <defs>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse">
+      <path d="M-1 1 1-1 M0 6 6 0 M5 7 7 5" stroke="black" stroke-width="2"/>
+    </pattern>
+  </defs>
+  <rect class="canvas" x=".5" y=".5" width="799" height="339" rx="18"/>
+  <text x="32" y="47" font-size="26" font-weight="700">BIRD Mini-Dev 2026 · SQLite</text>
+  <text x="32" y="77" class="secondary">500 道题 · 11 个数据库</text>
+  <g text-anchor="end">
+    <text x="768" y="55" font-size="48" font-weight="700">+18.0<tspan font-size="22"> 个百分点</tspan></text>
+    <text x="768" y="81" class="secondary">执行准确率差值</text>
+  </g>
+  <!-- The 500-unit axis starts at x=258. One unit is one question. -->
+  <g fill="none" aria-hidden="true">
+    <path class="grid" d="M32 102.5H768 M32 284.5H768 M383.5 122V242 M508.5 122V242 M633.5 122V197 M633.5 237V242 M758.5 122V242"/>
+    <path class="axis" d="M258 122V242"/>
+  </g>
+  <g class="row" tabindex="0" role="img" aria-label="智析 Agent：395/500，79.0%">
+    <title>执行准确率 79.0% · 答对 395 题，答错 77 题，另有 28 题未完成，全部计错</title>
+    <rect x="24" y="111" width="752" height="69" fill="transparent"/>
+    <text class="label" x="32" y="143">智析 Agent</text>
+    <text class="secondary" x="32" y="168">395/500 · 多轮 SQL 查询</text>
+    <path class="bar agent" d="M258 136H649Q653 136 653 140V154Q653 158 649 158H258Z"/>
+    <text class="score" x="665" y="156">79.0%</text>
+  </g>
+  <g class="row" tabindex="0" role="img" aria-label="BIRD 固定提示基线：305/500，61.0%">
+    <title>执行准确率 61.0% · BIRD 官方数据卡公布的 DeepSeek-V4.1-Flash 固定提示成绩</title>
+    <rect x="24" y="181" width="752" height="69" fill="transparent"/>
+    <text class="label" x="32" y="213">固定提示词</text>
+    <text class="secondary" x="32" y="238">305/500 · BIRD 公开基线</text>
+    <path class="bar reference" d="M258 206H559Q563 206 563 210V224Q563 228 559 228H258Z"/>
+    <text class="score" x="575" y="226">61.0%</text>
+  </g>
+  <g text-anchor="middle" aria-hidden="true">
+    <text class="secondary" x="258" y="267">0%</text>
+    <text class="secondary" x="383" y="267">25%</text>
+    <text class="secondary" x="508" y="267">50%</text>
+    <text class="secondary" x="633" y="267">75%</text>
+    <text class="secondary" x="758" y="267">100%</text>
+  </g>
+  <text class="secondary" x="32" y="318" font-weight="600">DeepSeek-V4.1-Flash</text>
+  <text class="secondary" x="768" y="318" text-anchor="end">两种方案使用的工具和推理预算不同</text>
+</svg>
