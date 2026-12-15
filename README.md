@@ -88,7 +88,7 @@ Thank you to DolOffer for supporting this project! DolOffer is a platform focuse
 
 ## 📊 Benchmarks
 
-Data Analysis Agent achieved **79.0% execution accuracy (395/500)** on [BIRD Mini-Dev 2026 (SQLite)](./benchmarks/bird-mini-dev-2026-sqlite/README.md) using `deepseek-v4.1-flash-mb`. The agent inspected schemas and ran SQL across 11 databases, with one attempt per question.
+Data Analysis Agent achieved **79.0% execution accuracy (395/500)** on [BIRD Mini-Dev 2026 (SQLite)](./benchmarks/bird-mini-dev-2026-sqlite/README.md) using `deepseek-v4.1-flash`. The agent inspected schemas and ran SQL across 11 databases, with one attempt per question.
 
 This is a self-reported result, not an official ranking. All 28 unfinished runs counted as incorrect, including eight that produced a matching query result. No retests contributed to the score.
 

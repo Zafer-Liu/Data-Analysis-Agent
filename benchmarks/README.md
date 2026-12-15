@@ -4,7 +4,7 @@
 
 ## BIRD Mini-Dev 2026
 
-On 14 December 2026, the project's `BusinessAgent` achieved **79.0% execution accuracy (395/500)** on the public SQLite questions using `deepseek-v4.1-flash-mb` via ModelBest. This self-reported result covers SQL question answering on this dataset only. It is not an official ranking.
+On 14 December 2026, the project's `BusinessAgent` achieved **79.0% execution accuracy (395/500)** on the public SQLite questions using `deepseek-v4.1-flash` via ModelBest. This self-reported result covers SQL question answering on this dataset only. It is not an official ranking.
 
 The agent can inspect the database schema, read table details, execute read-only SQL and review results. For the SQLite split we used the public question and evidence, temperature 0, at most 30 agent iterations and a 300-second turn budget. The agent produced 472 completed submissions. Of those, 395 matched the reference and 77 did not. All other tasks (19 errors and 9 timeouts) count as failures.
 
