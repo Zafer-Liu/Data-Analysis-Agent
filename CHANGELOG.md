@@ -2,6 +2,12 @@
 
 All notable changes to Business Analytics Agent are documented in this file.
 
+## [1.6.1](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.6.0...v1.6.1) (2026-12-15)
+
+### Bug Fixes
+
+* restore desktop rendering, saved chats, model names and file imports ([bdb34b1](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/bdb34b177cd47c19f0135b8b653f01346f11c8c8))
+
 ## [1.6.0](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.5.3...v1.6.0) (2026-12-15)
 
 ### Features

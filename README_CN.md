@@ -503,7 +503,7 @@ Model
 
 ## 📝 更新日志
 
-> **当前版本 `v1.6.0`** · 完整更新记录请查看 **[CHANGELOG.md](./CHANGELOG.md)**，安装包发布请查看 **[Releases](https://github.com/Zafer-Liu/Data-Analysis-Agent/releases/latest)**。
+> **当前版本 `v1.6.1`** · 完整更新记录请查看 **[CHANGELOG.md](./CHANGELOG.md)**，安装包发布请查看 **[Releases](https://github.com/Zafer-Liu/Data-Analysis-Agent/releases/latest)**。
 
 v1.5.2 将受控分析执行、远程训练与有界数据集接入主链路，新增集群 SQL 数据源、团队 A2A 通讯和语义定义追溯；分析执行、工具授权、取消与证据校验共用同一套边界。前端新增版本更新脚本，公开发布边界与桌面打包同步收口。
 
