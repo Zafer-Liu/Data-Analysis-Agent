@@ -22,7 +22,9 @@ from agent.execution import (
     begin_request_execution,
     finish_request_execution,
 )
+from agent.projection_roles import PROJECTION_ROLES_MODE
 from agent.prompts import message_needs_knowledge
+from agent.sql_layout import sqlite_spacing_match
 from agent.tools.invocation import ToolAuthorizationError, authorize_tool_invocation
 from agent.tools.schemas import AGENT_TOOLS
 from data.session import ChatSession
@@ -36,11 +38,12 @@ from ..adapters.livesqlbench import (
 )
 from ..config import EvalConfig, ModelSpec
 from ..kb_seed import SEEDED_MODES, SYNTHETIC_USER_PREFIX
-from ..scoring import final_sql_execution_status
+from ..scoring import extract_declared_final_sql, final_sql_execution_status
 from ..trace import write_text_lf
 from ..types import AgentResult, Artifact, EvalCase, ToolCall, Usage
 from .client import InstrumentedClient
 from .datasources import NativeSQLiteDataSource, RecordingDataSource
+from .layout import LayoutReads
 
 
 _WRITE_NODES = (
@@ -205,6 +208,7 @@ class EvalBusinessAgent(BusinessAgent):
     _deny_tools: frozenset[str] = frozenset()
     _sql_mode: str = "product"
     _require_final_sql: bool = False
+    _reuse_sql_layout: bool = False
     _knowledge_mode: str = "off"  # BIRD, or one of the LiveSQLBench modes.
     # Which FINAL_SQL contract the quality gate enforces: bird | auto | declared.
     _answer_contract: str = "bird"
@@ -259,11 +263,60 @@ class EvalBusinessAgent(BusinessAgent):
             "before submitting."
         )
 
+    def _layout_source(self):
+        if (self._sql_mode == "native" and self._answer_contract == "bird"
+                and len(self._all_sources) == 1 and self._all_sources[0] is self.data_source
+                and isinstance(self.data_source, RecordingDataSource)):
+            return self.data_source
+        return None
+
+    def _tool_query_data_with_refs(self, sql, *, observe_result=None, **kwargs):
+        # Native SQLite is synchronous. Capture only this turn's actual query_data
+        # reads, never a probe from another tool or a prepopulated execution log.
+        source = self._layout_source() if self._reuse_sql_layout else None
+        if source is None or observe_result is None:
+            return super()._tool_query_data_with_refs(sql, observe_result=observe_result, **kwargs)
+        state = self._turn_state()
+        reads = state.get("sql_layout_reads")
+        if reads is None or reads.source is not source:
+            reads = state["sql_layout_reads"] = LayoutReads(source)
+        stamp = reads.snapshot(source)
+        index = len(source.executions)
+
+        def capture(shape):
+            owner, numbers = state.get("finish_reports", (None, ()))
+            protected = numbers if owner is source and getattr(self, "_guide_query_finish", False) else ()
+            if reads.record(stamp, index, protected=protected):
+                shape["execution_number"] = index + 1
+            observe_result(shape)
+
+        result = super()._tool_query_data_with_refs(sql, observe_result=capture, **kwargs)
+        if len(source.executions) != index + 1 or not source.executions[index].ok:
+            state.pop("sql_layout_reads", None)
+        return result
+
     def _bird_quality_prompt(self, content: str) -> str:
-        status = final_sql_execution_status(
-            content, getattr(self.data_source, "executions", [])
-        )
+        executions = getattr(self.data_source, "executions", [])
+        status = final_sql_execution_status(content, executions)
+        if getattr(self, "_reuse_sql_layout", False):
+            state = self._turn_state()
+            reads = state.get("sql_layout_reads")
+            decision = {"status": "unverified"}
+            if status in {"executed", "unexecuted"}:
+                # The legacy key folds whitespace inside quoted data too. Even
+                # a legacy hit needs independent evidence when this mode is on.
+                binding = reads.bind(self._layout_source(), content) if reads is not None else None
+                if binding is None:
+                    status = "unexecuted"
+                else:
+                    content, number = binding
+                    decision = {"status": "reused" if status == "unexecuted" else "executed",
+                                "execution_number": number}
+                    status = final_sql_execution_status(content, executions)
+            state["sql_layout_binding"] = (content, decision)
         if status == "executed":
+            if BusinessAgent._reviews_submitted_sql(self) and content.upper().count("FINAL_SQL:") == 1:
+                return self._submitted_sql_feedback(extract_declared_final_sql(content))
             return ""
         reason = {
             "missing": "The mandatory FINAL_SQL declaration is missing.",
@@ -387,6 +440,10 @@ class DataAnalysisAgent:
     def start(self, config: EvalConfig) -> None:
         self.config = config
 
+    @property
+    def _reuse_sql_layout(self) -> bool:
+        return self.config.metadata.get("reuse_sql_layout") is True
+
     def stop(self) -> None:
         pass
 
@@ -394,7 +451,8 @@ class DataAnalysisAgent:
         started = time.monotonic()
         with closing(RecordingDataSource(build_source(
             case.data, timeout=min(30.0, self.config.timeout_seconds),
-            restrict_to_case=self.config.benchmark == LIVESQLBENCH_BENCHMARK,
+            restrict_to_case=(self.config.benchmark == LIVESQLBENCH_BENCHMARK or self._reuse_sql_layout
+                              or self.config.metadata.get("review_joint") is True),
         ))) as source:
             return self._run_case(case, run_index, source, started)
 
@@ -451,9 +509,17 @@ class DataAnalysisAgent:
             cache_breakpoint_strategy=model.cache_breakpoint_strategy,
             sql_review_mode=str(self.config.metadata.get("sql_review_mode") or ""),
             candidate_review_check=str(self.config.metadata.get("candidate_review_check") or ""),
+            review_aggregate_grain=benchmark == "bird" and self.config.metadata.get("review_aggregate_grain") is True,
+            review_final_grain=benchmark == "bird" and self.config.metadata.get("review_final_grain") is True,
+            review_joint=benchmark == "bird" and self.config.metadata.get("review_joint") is True,
+            review_latest_record=benchmark == "bird" and self.config.metadata.get("review_latest_record") is True,
+            review_numeric_output=benchmark == "bird" and self.config.metadata.get("review_numeric_output") is True,
+            review_population_scope=benchmark == "bird" and self.config.metadata.get("review_population_scope") is True,
+            guide_query_finish=benchmark == "bird" and self.config.metadata.get("guide_query_finish") is True,
         )
         agent._deny_tools = frozenset(self.config.deny_tools)
         agent._sql_mode = self.config.sql_mode
+        agent._reuse_sql_layout = self._reuse_sql_layout
         agent._require_final_sql = benchmark == "bird" or (is_livesqlbench and answer_contract == "auto")
         agent._knowledge_mode = knowledge_mode
         agent._answer_contract = answer_contract
@@ -473,7 +539,17 @@ class DataAnalysisAgent:
         error = ""
         termination_code = ""
         sql_contract_request = None
-        if self.config.metadata.get("sql_review_mode") in FIXED_QUERY_CONTRACT_MODES:
+        if self.config.metadata.get("sql_review_mode") == PROJECTION_ROLES_MODE or (
+            benchmark == "bird" and (self.config.metadata.get("review_aggregate_grain") is True
+                                     or self.config.metadata.get("review_latest_record") is True
+                                     or self.config.metadata.get("review_numeric_output") is True
+                                     or self.config.metadata.get("review_population_scope") is True
+                                     or self.config.metadata.get("guide_query_finish") is True)
+        ):
+            # Only the original question describes the requested outputs and grain.
+            # The appended evidence and output protocol still go to the generator.
+            sql_contract_request = case.question.partition("\n\nExternal knowledge:")[0] if benchmark == "bird" else ""
+        elif self.config.metadata.get("sql_review_mode") in FIXED_QUERY_CONTRACT_MODES:
             marker = "\n\n# User Task:\n"
             # Only the public task text is eligible for independent contract planning.
             # An unexpected prompt shape disables the contract instead of leaking schema.
@@ -491,6 +567,8 @@ class DataAnalysisAgent:
                 data_context=None,
                 temp_prompt=protocol,
                 sql_contract_request=sql_contract_request,
+                **({"query_finish_deadline": started + self.config.timeout_seconds}
+                   if self.config.metadata.get("guide_query_finish") is True else {}),
             ):
                 events.append(event)
                 etype = event.get("type")
@@ -558,6 +636,12 @@ class DataAnalysisAgent:
         answer = "".join(text_parts).strip() or "".join(delta_parts).strip()
         if status == "ok" and not answer:
             status = "empty"
+        if status == "ok" and self._reuse_sql_layout:
+            # An exhausted gate can still emit text. A loose-key collision must
+            # never turn that text into a successful, verified delivery.
+            last = next((e for e in reversed(events) if e.get("type") == "sql_layout_review"), None)
+            if not last or last.get("status") not in {"executed", "reused"}:
+                status, error = "error", "FINAL_SQL lacks verified execution evidence"
 
         knowledge: dict[str, Any] = {}
         if knowledge_mode in SEEDED_MODES:
@@ -585,7 +669,7 @@ class DataAnalysisAgent:
                 getattr(agent, "_final_answer_gate_retry_count", 0) or 0
             ),
             termination_code=termination_code,
-            result_shapes=collect_result_shapes(events, answer, source.executions),
+            result_shapes=collect_result_shapes(events, answer, source.executions, bird=benchmark == "bird"),
             output_contract_repair=any(
                 event.get("type") == "output_contract_repair" for event in events
             ),
@@ -621,7 +705,7 @@ def _output_review_summary(review: Any) -> dict[str, Any] | None:
     if not isinstance(review, dict):
         return None
     summary: dict[str, Any] = {}
-    status_only = ("time_window", "elapsed_filter")
+    status_only = ("time_window", "elapsed_filter", "latest_record", "numeric_output", "population_scope")
     for section in (
         "columns", "order_by", "metric_filter", "boolean_columns", "arithmetic", "identifiers",
         "elapsed_time", "entity_averages", "elapsed_horizon", "partition_rank", "population_review",
@@ -668,17 +752,36 @@ def collect_projection_reviews(events: list[dict[str, Any]], *, limit: int = 32)
 
 def collect_result_shapes(
     events: list[dict[str, Any]], answer: str = "", executions: list[Any] | None = None,
+    *, bird: bool = False,
 ) -> list[dict[str, Any]]:
     """Extract result-shape summaries and whether each one is the final SQL."""
 
     executions = list(executions or [])
-    final_statements, _ = classify_final_sql(answer, executions)
+    bindings = [e for e in events if e.get("type") == "sql_layout_review"] if bird else []
+    reused = {e["execution_number"] for e in bindings if e.get("status") == "reused"}
+    if bird:
+        declared = extract_declared_final_sql(answer)
+        final_statements = [declared] if declared and answer.upper().count("FINAL_SQL:") == 1 else []
+    else:
+        final_statements, _ = classify_final_sql(answer, executions)
     final_sql = {
         statement.strip().removesuffix(";").strip() for statement in final_statements
     }
     successful = iter(execution for execution in executions if execution.ok)
     shapes: list[dict[str, Any]] = []
     for event in events:
+        # A usage event records a completed model call after the preceding read.
+        # Its position is not a claim that the preceding query was selected.
+        hint = event.get("query_finish_hint") if bird and event.get("type") == "usage" else None
+        if shapes and isinstance(hint, dict) and hint.get("reason") in (
+            "budget", "last", "pages", "page_burst", "prepare", "groups", "format",
+        ):
+            hints = shapes[-1].setdefault("finish_hints_after", [])
+            if len(hints) < 3:
+                hints.append({"reason": hint["reason"], **{
+                    k: hint[k] for k in ("rounds_left", "seconds_left", "references")
+                    if type(hint.get(k)) is int and hint[k] >= 0
+                }})
         if event.get("type") != "tool_audit":
             continue
         recovery = event.get("recovery") or {}
@@ -686,6 +789,15 @@ def collect_result_shapes(
         if not isinstance(shape, dict):
             continue
         execution = next(successful, None)
+        number = shape.get("execution_number")
+        if bindings:
+            # A reused intermediate candidate may later be fixed. Mark only the
+            # execution bound to the delivered declaration as final.
+            matches = bool(final_sql and number and number == bindings[-1].get("execution_number"))
+        elif bird:
+            matches = bool(execution and final_sql and sqlite_spacing_match(execution.sql, declared))
+        else:
+            matches = bool(execution and execution.sql.strip().removesuffix(";").strip() in final_sql)
         shapes.append({
             "tool": str(event.get("tool") or ""),
             "version": int(shape.get("version") or 1),
@@ -703,10 +815,8 @@ def collect_result_shapes(
                 if shape.get("query_contract_origin") in {"frozen", "unknown"}
                 else None
             ),
-            "matches_final_sql": bool(
-                execution is not None
-                and execution.sql.strip().removesuffix(";").strip() in final_sql
-            ),
+            "matches_final_sql": matches,
+            **({"layout_reused": True} if number in reused else {}),
             "artifact_preview_limited": shape.get("artifact_preview_limited"),
         })
     return shapes

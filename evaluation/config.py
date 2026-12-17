@@ -100,6 +100,29 @@ class EvalConfig:
             raise ValueError("max_iterations must be >= 1")
         if self.sql_mode not in {"product", "native"}:
             raise ValueError("sql_mode must be 'product' or 'native'")
+        if self.metadata.get("reuse_sql_layout") is True and (self.benchmark != "bird" or self.sql_mode != "native"):
+            raise ValueError("SQL layout reuse requires BIRD with native SQLite")
+        if self.metadata.get("guide_query_finish") is True and (self.benchmark != "bird" or self.sql_mode != "native"):
+            raise ValueError("--guide-query-finish requires BIRD with native SQLite")
+        for option in ("review_numeric_output", "review_population_scope"):
+            if self.metadata.get(option) is True and (
+                self.benchmark != "bird" or self.metadata.get("sql_review_mode", "") not in ("", "projection_roles")
+            ):
+                raise ValueError(f"--{option.replace('_', '-')} requires BIRD with default SQL review or projection_roles")
+        if self.metadata.get("review_latest_record") is True and (
+            self.benchmark != "bird" or self.metadata.get("sql_review_mode", "") not in ("", "projection_roles")
+        ):
+            raise ValueError("--review-latest-record requires BIRD with default SQL review or projection_roles")
+        if self.metadata.get("review_joint") is True and (
+            self.benchmark != "bird" or self.sql_mode != "native"
+            or self.metadata.get("sql_review_mode") != "projection_roles"
+            or self.metadata.get("review_aggregate_grain") is not True
+            or self.metadata.get("review_final_grain") is not True
+        ):
+            raise ValueError(
+                "--review-joint requires BIRD native SQLite, projection_roles, "
+                "--review-aggregate-grain and --review-final-grain"
+            )
         if self.max_total_tokens is not None and self.max_total_tokens < 1:
             raise ValueError("max_total_tokens must be >= 1 or None")
         if self.max_cost_usd is not None and self.max_cost_usd < 0:

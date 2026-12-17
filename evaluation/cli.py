@@ -10,6 +10,7 @@ from collections import Counter
 from pathlib import Path
 
 from agent.candidate_contract import CANDIDATE_REVIEW_CHECKS, FIXED_QUERY_CONTRACT_MODES
+from agent.projection_roles import PROJECTION_ROLES_MODE
 
 from .config import EMBED_MODES, LIVESQLBENCH_KNOWLEDGE_MODES, TASK_CATEGORIES, EvalConfig, ModelSpec
 from .trace import write_text_lf
@@ -58,7 +59,28 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--sql-only", action="store_true", help="select LiveSQLBench cases without custom Python tests")
     run.add_argument("--diff-diagnosis", action="store_true", help="classify how predicted and gold result sets differ (does not change scores)")
     run.add_argument("--case-ids", default=None, help="comma-separated case ID whitelist (LiveSQLBench only)")
-    run.add_argument("--sql-review-mode", default="", choices=("", "entity_grain", "aggregation_scope", "time_role", "output_contract", "metric_binding", "candidate_contract", "candidate_value_contract", "candidate_entity_average", "candidate_elapsed_contract", "candidate_presentation_contract"), help="product SQL review mode (LiveSQLBench only; default: none)")
+    run.add_argument(
+        "--sql-review-mode", default="",
+        choices=("", "entity_grain", "aggregation_scope", "time_role", "output_contract", "metric_binding",
+                 *sorted(FIXED_QUERY_CONTRACT_MODES), PROJECTION_ROLES_MODE),
+        help="opt-in product SQL review: projection_roles for BIRD, other modes for LiveSQLBench",
+    )
+    run.add_argument("--review-aggregate-grain", action="store_true",
+                     help="opt in to entity-grain planning and query feedback (BIRD; may combine with projection_roles)")
+    run.add_argument("--review-final-grain", action="store_true",
+                     help="recheck a previously flagged submitted query once (requires --review-aggregate-grain)")
+    run.add_argument("--review-population-scope", action="store_true",
+                     help="check declared population, zero groups and aggregate units at submission (BIRD, opt-in)")
+    run.add_argument("--review-numeric-output", action="store_true",
+                     help="check explicit decimal precision and numeric result types on submission (BIRD, opt-in)")
+    run.add_argument("--review-latest-record", action="store_true",
+                     help="check per-entity as-of and latest-record filter ordering (BIRD, opt-in)")
+    run.add_argument("--review-joint", action="store_true",
+                     help="combine supported projection and grain conflicts in one existing repair (BIRD native SQLite)")
+    run.add_argument("--reuse-sql-layout", action="store_true",
+                     help="bind whitespace-only FINAL_SQL changes to an earlier verified read (BIRD native SQLite)")
+    run.add_argument("--guide-query-finish", action="store_true",
+                     help="remind the agent about earlier reads and remaining turns (BIRD native SQLite)")
     run.add_argument("--candidate-review-check", default="", choices=("", *sorted(CANDIDATE_REVIEW_CHECKS)), help="optional review check for a LiveSQLBench dev fixed-contract experiment")
     run.add_argument("--embed-mode", default="hash", choices=EMBED_MODES)
 
@@ -142,6 +164,18 @@ def _run(args) -> int:
     _load_local_env()
     live = args.benchmark == "livesqlbench"
     split = args.split or ("dev" if live else None)
+    if args.reuse_sql_layout and (live or args.sql_mode != "native"):
+        raise ValueError("--reuse-sql-layout requires BIRD with --sql-mode native")
+    if args.guide_query_finish and (live or args.sql_mode != "native"):
+        raise ValueError("--guide-query-finish requires BIRD with --sql-mode native")
+    if args.review_final_grain and not args.review_aggregate_grain:
+        raise ValueError("--review-final-grain requires --review-aggregate-grain")
+    if args.review_population_scope and live:
+        raise ValueError("--review-population-scope requires BIRD")
+    if args.review_numeric_output and live:
+        raise ValueError("--review-numeric-output requires BIRD")
+    if args.review_latest_record and live:
+        raise ValueError("--review-latest-record requires BIRD")
     if args.candidate_review_check and (
         not live or split != "dev" or args.sql_review_mode not in FIXED_QUERY_CONTRACT_MODES
     ):
@@ -149,6 +183,10 @@ def _run(args) -> int:
             "--candidate-review-check requires LiveSQLBench dev with a fixed SQL contract mode"
         )
     if live:
+        if args.review_aggregate_grain:
+            raise ValueError("--review-aggregate-grain requires BIRD")
+        if args.sql_review_mode == PROJECTION_ROLES_MODE:
+            raise ValueError("--sql-review-mode projection_roles requires BIRD")
         if args.db_root is not None:
             raise ValueError("LiveSQLBench templates are read from --data-root, not --db-root")
         adapter = _live_adapter(
@@ -160,12 +198,30 @@ def _run(args) -> int:
         if args.case_ids:
             adapter._case_whitelist = {s.strip() for s in args.case_ids.split(",") if s.strip()}
     else:
-        if args.sql_only or args.case_ids or args.sql_review_mode:
-            raise ValueError("--sql-only, --case-ids, --sql-review-mode apply only to LiveSQLBench")
+        if args.sql_only or args.case_ids:
+            raise ValueError("--sql-only and --case-ids apply only to LiveSQLBench")
+        if args.sql_review_mode not in ("", PROJECTION_ROLES_MODE):
+            raise ValueError("BIRD only supports --sql-review-mode projection_roles")
         adapter = BirdAdapter(args.data_root, args.db_root, diff_diagnosis=args.diff_diagnosis)
     metadata = {}
     if args.sql_review_mode:
         metadata["sql_review_mode"] = args.sql_review_mode
+    if args.review_aggregate_grain:
+        metadata["review_aggregate_grain"] = True
+    if args.review_final_grain:
+        metadata["review_final_grain"] = True
+    if args.review_latest_record:
+        metadata["review_latest_record"] = True
+    if args.review_numeric_output:
+        metadata["review_numeric_output"] = True
+    if args.review_population_scope:
+        metadata["review_population_scope"] = True
+    if args.review_joint:
+        metadata["review_joint"] = True
+    if args.reuse_sql_layout:
+        metadata["reuse_sql_layout"] = True
+    if args.guide_query_finish:
+        metadata["guide_query_finish"] = True
     if args.candidate_review_check:
         metadata["candidate_review_check"] = args.candidate_review_check
     config = EvalConfig(

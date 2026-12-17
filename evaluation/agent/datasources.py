@@ -102,6 +102,7 @@ class NativeSQLiteDataSource:
         self.timeout = float(timeout)
         uri = Path(db_path).resolve().as_uri() + "?mode=ro"
         self._conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+        self._restricted_to_case = restrict_to_case
         if restrict_to_case:
             from ..adapters.livesqlbench_scoring import restrict_sqlite_files
 
@@ -111,8 +112,26 @@ class NativeSQLiteDataSource:
                 self._conn.close()
                 raise
         self._schema_cache: str | None = None
+        # Reuse table_info metadata; a component of a composite PK is not unique.
+        self.single_column_primary_keys: set[tuple[str, str]] = set()
+        self.single_column_foreign_keys: set[tuple[str, str, str, str]] = set()
         self._detail_cache: dict[str, str] = {}
         self._descriptions = self._load_descriptions()
+
+    def layout_snapshot(self) -> tuple | None:
+        """Local proof for one guarded read-only connection, never a result-cache key."""
+        if not self._restricted_to_case or self.query_dialect != "sqlite":
+            return None
+        try:
+            if self._conn.in_transaction:
+                return None
+            # mode=ro alone doesn't exclude commits from a different connection
+            # (including WAL commits), or replacement of the file on disk.
+            stat = Path(self.db_path).stat()
+            version, = self._conn.execute("PRAGMA main.data_version").fetchone()
+            return (self._conn, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, version)
+        except (OSError, sqlite3.Error, TypeError, ValueError):
+            return None
 
     def _run_with_timeout(self, fn):
         deadline = time.monotonic() + self.timeout
@@ -227,6 +246,13 @@ class NativeSQLiteDataSource:
             ).fetchall()
         except sqlite3.Error:
             return []
+        # PRAGMA emits one row per component, not one per foreign key. Keep
+        # genuine single-column relationships separate from prompt-facing text.
+        composite = {row[0] for row in rows if row[1] != 0}
+        self.single_column_foreign_keys.update(
+            (table, row[3], row[2], row[4]) for row in rows
+            if row[0] not in composite and row[2] and row[3] and row[4]
+        )
         return [
             f"{table}.{row[3]} -> {row[2]}.{row[4]}"
             for row in rows
@@ -236,10 +262,11 @@ class NativeSQLiteDataSource:
     def _table_schema_lines(self, table: str) -> str:
         if table in self._detail_cache:
             return self._detail_cache[table]
-        columns = [
-            row[1]
-            for row in self._conn.execute(f'PRAGMA table_info("{table}")')
-        ]
+        info = self._conn.execute(f'PRAGMA table_info("{table}")').fetchall()
+        columns = [row[1] for row in info]
+        pk = [row[1] for row in info if row[5]]
+        if len(pk) == 1:
+            self.single_column_primary_keys.add((table, pk[0]))
         total_rows = self._conn.execute(
             f'SELECT COUNT(*) FROM "{table}"'
         ).fetchone()[0]
