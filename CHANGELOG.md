@@ -2,6 +2,13 @@
 
 All notable changes to Business Analytics Agent are documented in this file.
 
+## [1.7.0](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.6.1...v1.7.0) (2026-12-17)
+
+### Features
+
+* **agent:** add opt-in SQL result reviews and query completion guidance ([c18db2f](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/c18db2f9ca5075e6e8c51a6bc5ee8388c3dcde9b))
+* **eval:** bind SQLite submissions to verified reads and expose review options ([b74dc7d](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/b74dc7dccf48fae3e868749d46a8ac59ac2c0254))
+
 ## [1.6.1](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.6.0...v1.6.1) (2026-12-15)
 
 ### Bug Fixes

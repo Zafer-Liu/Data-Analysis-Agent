@@ -486,7 +486,7 @@ This is especially useful when you frequently demonstrate, debug, or run multipl
 
 ## 📝 Changelog
 
-> **Current version `v1.6.1`** · See **[CHANGELOG.md](./CHANGELOG.md)** for full release notes and **[Releases](https://github.com/Zafer-Liu/Data-Analysis-Agent/releases/latest)** for published installers.
+> **Current version `v1.7.0`** · See **[CHANGELOG.md](./CHANGELOG.md)** for full release notes and **[Releases](https://github.com/Zafer-Liu/Data-Analysis-Agent/releases/latest)** for published installers.
 
 v1.5.2 brings governed analysis execution, remote training, and bounded datasets into the main path, and adds cluster SQL sources, team A2A messaging, and semantic definition lineage; analysis execution, tool authorization, cancellation, and evidence validation share the same boundaries. A frontend version updater is added, and the public release boundary and desktop packaging are tightened.
 
