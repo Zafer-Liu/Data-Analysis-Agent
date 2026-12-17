@@ -45,6 +45,7 @@ from .candidate_contract import (
     candidate_execution_key, candidate_repair_prompt, parse_candidate_contract,
 )
 from .projection_contract_review import projection_request_evidence, qualify_projection_review, query_review_for_model
+from .projection_roles import PROJECTION_ROLES_MODE, ProjectionRoleReview, requested_role, role_feedback
 from .query_diagnostics import with_query_grain_argument, with_query_output_argument
 from .activation   import ActivationContext, INTERNAL_ACTIONS
 from .commands     import (
@@ -694,13 +695,203 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         return min(requested, max(1_000, int(window * 0.45)))
 
     def _final_answer_quality_prompt(self, content: str) -> str:
-        """Return a retry instruction for an invalid final answer, if any.
+        """Only an opt-in, unambiguous SQL answer can receive a final hint."""
+        if not self._reviews_submitted_sql():
+            return ""
+        # A narrative can include example queries. Never infer its answer from
+        # the last query or pick one of several code blocks.
+        sql = content.strip()
+        fence = re.fullmatch(r"```(?:sql|sqlite|duckdb)\s+(.+?)\s*```", sql, re.I | re.S)
+        if fence:
+            sql = fence[1]
+        return self._submitted_sql_feedback(sql) if re.match(r"(?:SELECT|WITH)\b", sql, re.I) else ""
 
-        The default product behavior is unchanged. Evaluation subclasses can
-        enforce their output contract without moving repair logic into scoring.
-        """
+    def _reviews_submitted_sql(self) -> bool:
+        return (getattr(self, "_sql_review_mode", "") == PROJECTION_ROLES_MODE
+                or getattr(self, "_review_final_grain", False)
+                or getattr(self, "_review_latest_record", False)
+                or getattr(self, "_result_checks_active", False))
 
+    @property
+    def _result_checks_active(self) -> bool:
+        return getattr(self, "_review_numeric_output", False) or getattr(self, "_review_population_scope", False)
+
+    def _prepare_result_reviews(self, request: str) -> None:
+        if len(self._all_sources) != 1:
+            return
+        source = self._all_sources[0]
+        if getattr(source, "query_dialect", "duckdb") not in {"sqlite", "duckdb"}:
+            return
+        from functools import partial
+        from .submitted_result import SubmittedResultReview
+
+        reviews = {}
+        if getattr(self, "_review_numeric_output", False):
+            from .numeric_output import inspect_numeric_output, numeric_feedback, numeric_request
+
+            numeric = numeric_request(request)
+            if numeric is not None:
+                reviews["numeric_output"] = SubmittedResultReview(
+                    source, partial(inspect_numeric_output, numeric), numeric_feedback,
+                )
+        if getattr(self, "_review_population_scope", False):
+            from .population_scope import inspect_population_scope, population_feedback, population_request
+
+            coverage = population_request(
+                request, self._combined_schema or self._schema_cache,
+                foreign_keys=getattr(source, "single_column_foreign_keys", ()),
+                single_keys=getattr(source, "single_column_primary_keys", ()),
+            )
+            if coverage is not None:
+                reviews["population_scope"] = SubmittedResultReview(
+                    source, partial(inspect_population_scope, coverage), population_feedback,
+                )
+        if reviews:
+            self._turn_state()["result_reviews"] = reviews
+
+    def _submitted_sql_feedback(self, sql: str) -> str:
+        """One optional repair after mandatory execution checks, never two retries."""
+        prompt = self._projection_and_grain_feedback(sql) or self._latest_record_feedback(sql)
+        state = self._turn_state()
+        reviews = state.get("result_reviews")
+        if prompt or not reviews or state.get("candidate_contract_repair_used") or len(self._all_sources) != 1:
+            return prompt
+        for name, review in reviews.items():
+            try:
+                finding = review.feedback(self._all_sources[0], sql)
+            except Exception as exc:
+                log.debug("[agent] optional %s review skipped: %s", name, type(exc).__name__)
+                continue
+            if finding:
+                state["final_result_status"], prompt = finding
+                return prompt
         return ""
+
+    def _latest_record_feedback(self, sql: str) -> str:
+        prompt = ""
+        if not getattr(self, "_review_latest_record", False):
+            return prompt
+        state = self._turn_state()
+        review = state.get("latest_record")
+        if review is None or state.get("candidate_contract_repair_used") or len(self._all_sources) != 1:
+            return ""
+        try:
+            from .latest_record import latest_record_feedback
+
+            status = review.review(self._all_sources[0], sql)
+            if status:
+                prompt = latest_record_feedback(status)
+                state["final_latest_status"] = status
+        except Exception as exc:
+            log.debug("[agent] optional latest-record review skipped: %s", type(exc).__name__)
+        return prompt
+
+    def _projection_and_grain_feedback(self, sql: str) -> str:
+        prompt = ""
+        if getattr(self, "_sql_review_mode", "") == PROJECTION_ROLES_MODE:
+            prompt = self._projection_role_feedback(sql)
+            if prompt and not getattr(self, "_review_joint", False):
+                return prompt
+        state = self._turn_state()
+        review = state.get("final_grain")
+        if (not getattr(self, "_review_final_grain", False) or review is None
+                or state.get("candidate_contract_repair_used") or len(self._all_sources) != 1):
+            return prompt
+        try:
+            from .aggregate_grain import final_grain_feedback
+
+            status = review.unresolved(self._all_sources[0], sql, state.get("aggregate_grain_hints", {}),
+                                       joint=bool(prompt))
+            if status:
+                role = state["final_projection_review"]["status"] if prompt else None
+                combined = final_grain_feedback(status, role=role)
+                state["final_grain_status"] = status
+                return combined
+        except Exception as exc:
+            log.debug("[agent] optional final grain review skipped: %s", type(exc).__name__)
+        return prompt
+
+    def _prepare_latest_record(self, request: str) -> str:
+        if len(self._all_sources) != 1:
+            return ""
+        source = self._all_sources[0]
+        if getattr(source, "query_dialect", "duckdb") not in {"sqlite", "duckdb"}:
+            return ""
+        try:
+            from .latest_record import LatestRecordReview, latest_record_intent
+
+            intent = latest_record_intent(request)
+            if not intent:
+                return ""
+            review = LatestRecordReview(source, request, intent)
+            if intent != "qualified_first":
+                self._turn_state()["latest_record"] = review
+            return review.guidance()
+        except Exception as exc:
+            log.debug("[agent] optional latest-record planning skipped: %s", type(exc).__name__)
+            return ""
+
+    def _prepare_aggregate_grain(self, request: str) -> str:
+        """Use the active schema only; planning must not query a source or a model."""
+        if len(self._all_sources) != 1:
+            return ""
+        source = self._all_sources[0]
+        if getattr(source, "query_dialect", "duckdb") not in {"duckdb", "sqlite"}:
+            return ""
+        try:
+            from .aggregate_grain import FinalGrainReview, plan_aggregate_grain
+
+            plan = plan_aggregate_grain(
+                request, self._combined_schema or self._schema_cache,
+                single_keys=getattr(source, "single_column_primary_keys", ()),
+            )
+        except Exception as exc:
+            log.debug("[agent] optional grain plan skipped: %s", type(exc).__name__)
+            return ""
+        if plan is None:
+            return ""
+        state = self._turn_state()
+        state["aggregate_grain"] = (source, plan)
+        if getattr(self, "_review_final_grain", False):
+            joint = getattr(self, "_review_joint", False) and "projection_roles" in state
+            state["final_grain"] = FinalGrainReview(source, plan, joint=joint)
+        return plan.guidance()
+
+    def _aggregate_grain_feedback(self, observation: dict) -> dict | None:
+        """Deduplicate reminders, not audit observations or query results."""
+        from .aggregate_grain import GRAIN_HINTS
+
+        status = observation.get("status")
+        seen = self._turn_state().setdefault("aggregate_grain_hints", {})
+        if status not in GRAIN_HINTS or status in seen:
+            return None
+        # Keep the exact finding that entered the model response, not a flag for
+        # every other statement that later receives this same audit status.
+        seen[status] = observation
+        return {"grain_review": observation, "guidance": GRAIN_HINTS[status]}
+
+    def _prepare_projection_roles(self, request: str) -> None:
+        if len(self._all_sources) != 1:
+            return
+        role = requested_role(request)
+        if role:
+            self._turn_state()["projection_roles"] = ProjectionRoleReview(self._all_sources[0], role)
+
+    def _projection_role_feedback(self, sql: str) -> str:
+        """Call only with the actual submitted candidate, after any mandatory checks."""
+        state = self._turn_state()
+        review = state.get("projection_roles")
+        if review is None:
+            return ""
+        try:
+            status = review.review(sql)
+        except Exception as exc:
+            log.debug("[agent] optional projection review skipped: %s", type(exc).__name__)
+            return ""
+        if not status:
+            return ""
+        state["final_projection_review"] = {"status": status}
+        return "" if state.get("candidate_contract_repair_used") else role_feedback(status)
 
     def __init__(
         self,
@@ -733,15 +924,43 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         cache_breakpoint_strategy: str = "stable_prefix",
         sql_review_mode: str = "",
         candidate_review_check: str = "",
+        review_aggregate_grain: bool = False,
+        review_final_grain: bool = False,
+        review_joint: bool = False,
+        review_latest_record: bool = False,
+        guide_query_finish: bool = False,
+        review_numeric_output: bool = False,
+        review_population_scope: bool = False,
     ):
-        if sql_review_mode and sql_review_mode not in SQL_REVIEW_RULES:
+        self._guide_query_finish = guide_query_finish
+        self._review_numeric_output = review_numeric_output
+        self._review_population_scope = review_population_scope
+        if self._result_checks_active and sql_review_mode not in ("", PROJECTION_ROLES_MODE):
+            raise ValueError("Numeric output and population reviews require default mode or projection_roles")
+        if review_latest_record and sql_review_mode not in ("", PROJECTION_ROLES_MODE):
+            raise ValueError("Latest-record review is independent or paired with projection_roles")
+        self._review_latest_record = review_latest_record
+        if review_joint and (not review_final_grain or sql_review_mode != PROJECTION_ROLES_MODE):
+            raise ValueError("Joint review requires projection_roles and final grain review")
+        self._review_joint = review_joint
+        if sql_review_mode and sql_review_mode != PROJECTION_ROLES_MODE and sql_review_mode not in SQL_REVIEW_RULES:
             raise ValueError("Unknown SQL review mode")
+        if review_final_grain and not review_aggregate_grain:
+            raise ValueError("Final grain review requires aggregate grain review")
+        if sql_review_mode == PROJECTION_ROLES_MODE or review_final_grain or review_latest_record or self._result_checks_active:
+            # A plain product SQL answer may get one review; existing adapters
+            # keep their own total gate budget, including execution checks.
+            self.FINAL_ANSWER_GATE_RETRIES = max(1, self.FINAL_ANSWER_GATE_RETRIES)
+        self._review_final_grain = review_final_grain
         if candidate_review_check and (
             candidate_review_check not in CANDIDATE_REVIEW_CHECKS or sql_review_mode not in FIXED_QUERY_CONTRACT_MODES
         ):
             raise ValueError("A known candidate review check requires a fixed SQL contract mode")
         self.client = client
         self.model = model
+        if review_aggregate_grain and sql_review_mode not in ("", PROJECTION_ROLES_MODE):
+            raise ValueError("Aggregate grain review is independent or paired with projection_roles")
+        self._review_aggregate_grain = review_aggregate_grain
         self._sql_review_mode = sql_review_mode
         self._candidate_review_check = candidate_review_check
         self._semantic_context = None
@@ -2341,6 +2560,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         tool_result_artifacts: list[dict] | None = None,
         lang: str = "zh",
         sql_contract_request: str | None = None,
+        query_finish_deadline: float | None = None,
     ) -> Iterator[Dict]:
         """
         Yields event dicts consumed by the Flask SSE stream:
@@ -2755,11 +2975,26 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         _sql_review_mode = getattr(self, "_sql_review_mode", "") if _has_sources else ""
         _uses_fixed_query_contract = _sql_review_mode in FIXED_QUERY_CONTRACT_MODES
         _check_metric_binding = _uses_fixed_query_contract or _sql_review_mode == "metric_binding"
-        if _sql_review_mode:
+        task = user_message if sql_contract_request is None else sql_contract_request
+        if _sql_review_mode == PROJECTION_ROLES_MODE and not command:
+            self._prepare_projection_roles(task)
+        if _has_sources and not command and getattr(self, "_result_checks_active", False):
+            try:
+                self._prepare_result_reviews(task)
+            except Exception as exc:
+                log.debug("[agent] optional result planning skipped: %s", type(exc).__name__)
+        if _has_sources and not command and getattr(self, "_review_latest_record", False):
+            _latest_guidance = self._prepare_latest_record(task)
+            if _latest_guidance:
+                system += "\n\n" + _latest_guidance
+        if _has_sources and not command and getattr(self, "_review_aggregate_grain", False):
+            _grain_guidance = self._prepare_aggregate_grain(task)
+            if _grain_guidance:
+                system += "\n\n" + _grain_guidance
+        if _sql_review_mode and _sql_review_mode != PROJECTION_ROLES_MODE:
             system += "\n\n" + SQL_REVIEW_RULES[_sql_review_mode]
         _fixed_query_contract = None
         if _uses_fixed_query_contract and not command:
-            task = user_message if sql_contract_request is None else sql_contract_request
             self._turn_state()["projection_evidence"] = projection_request_evidence(task)
             _candidate_note = self._candidate_check_note(task)
             if _candidate_note:
@@ -3005,6 +3240,16 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         _ask_user_repair_attempted = False
         _run_start = time.monotonic()
         _MAX_RUN_SECONDS = self.MAX_RUN_SECONDS
+        # Local to this generator: a continuation, delegated turn or later request
+        # must never inherit earlier read pointers or the reminder budget.
+        _finish_guide = None
+        if (getattr(self, "_guide_query_finish", False) and not command and not skill_activation
+                and not _prompt_context.needs_chart and not _prompt_context.needs_output
+                and not teams_enabled and len(self._all_sources) == 1 and self._all_sources[0] is self.data_source
+                and getattr(self.data_source, "query_dialect", "duckdb") in {"sqlite", "duckdb"}):
+            from .query_finish import QueryFinishGuide
+
+            _finish_guide = QueryFinishGuide(self.data_source, self._session_id, self._workspace_id, task)
         _MAX_CONSECUTIVE_ERRORS = 3
         _MAX_JOB_SECONDS = 1800          # wall-clock cap for a single job execution (prevents hung tools)
         _job_start_ts = 0.0
@@ -3289,9 +3534,41 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         "message": "自动压缩连续失败，已暂停摘要并启用规则裁剪。",
                     }
 
+            # Keep the countdown out of model history, compaction and later requests.
+            # Do not append a competing instruction to a gate repair or a hook.
+            _request_messages = messages
+            _finish_audit = None
+            if _finish_guide is not None and (
+                len(self._all_sources) != 1 or self._all_sources[0] is not _finish_guide.source
+                or self.data_source is not _finish_guide.source
+            ):
+                self._turn_state().pop("finish_reports", None)
+                _finish_guide = None
+            if (_finish_guide is not None and messages[-1].get("role") == "tool"
+                    and "query_data" in _visible_tool_names and _payload_tokens < _auto_threshold):
+                deadline = _run_start + _MAX_RUN_SECONDS
+                for cap in (query_finish_deadline, getattr(self._current_execution(), "deadline", None)):
+                    if cap is not None:
+                        deadline = min(deadline, cap)
+                hint = _finish_guide.hint(
+                    rounds=self.MAX_ITERATIONS - _iteration, seconds=deadline - time.monotonic(),
+                    grants=_allowed_tool_result_artifacts, can_read="read_tool_result" in _visible_tool_names,
+                )
+                if hint:
+                    _with_hint = [*messages, {"role": "user", "content": hint[0]}]
+                    estimate = estimate_payload_tokens_with_anchor(
+                        _with_hint, _available_tools, self._compaction_state, chars_per_token=self._CHARS_PER_TOKEN,
+                    )
+                    if estimate[0] < _auto_threshold:
+                        _request_messages, _finish_audit = _with_hint, hint[1]
+                        _payload_tokens, _payload_signature, _used_usage_anchor = estimate
+                        # Only references actually included in the outgoing request
+                        # can affect eviction. This never grants execution evidence.
+                        self._turn_state()["finish_reports"] = (_finish_guide.source, _finish_guide.report_numbers)
+
             call_kwargs: Dict[str, Any] = dict(
                 model=self.model,
-                messages=messages,
+                messages=_request_messages,
                 temperature=0.1,
                 max_tokens=_max_tokens,
             )
@@ -3321,7 +3598,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         "function": {"name": "run_analysis"},
                     }
             _prompt_breakdown = build_prompt_breakdown(
-                messages,
+                _request_messages,
                 _available_tools,
                 current_user_message=user_message,
                 model=self.model,
@@ -3353,7 +3630,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
 
             if self.enable_thinking and self.model.startswith("claude"):
                 _ctx = self._get_context_window()
-                _used = self._estimate_messages_tokens(messages)
+                _used = self._estimate_messages_tokens(_request_messages)
                 _remaining = max(4000, _ctx - _used)
                 _budget = self._adaptive_thinking_budget(_remaining)
                 call_kwargs["temperature"] = 1
@@ -3543,6 +3820,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                 }
             yield {
                 "type": "usage", "usage_event_id": f"session-llm-{uuid.uuid4().hex}",
+                **({"query_finish_hint": _finish_audit} if _finish_audit else {}),
                 "usage_latency_ms": int(round(_elapsed * 1000)),
                 "prompt_tokens": _prompt_breakdown["actual_prompt_tokens"],
                 "completion_tokens": _prompt_breakdown["actual_completion_tokens"],
@@ -3931,6 +4209,14 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         "purpose": _sql_purpose,
                     }
                     _parsed_tools.append((tc, name, args))
+
+                # A different tool can change the data, task or semantic scope.
+                if _finish_guide is not None and any(
+                    name not in {"get_schema", "get_table_detail", "query_data", "read_tool_result"}
+                    for _tc, name, _args in _parsed_tools
+                ):
+                    self._turn_state().pop("finish_reports", None)
+                    _finish_guide = None
 
                 # A knowledge lookup can select this context's immutable
                 # semantic definition snapshot. Apply that transition in order.
@@ -5759,6 +6045,19 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         if name in {"query_data", "create_analysis_table"} else "",
                     }
                     query_diagnostics = None
+                    _finish_bound = query_result_shape.pop("_finish_bound", False)
+                    if _finish_guide is not None and name == "query_data" and envelope.ok:
+                        if not _finish_bound:
+                            # Includes writes, rewrites and missing observations.
+                            _finish_guide = None
+                        else:
+                            try:
+                                _finish_guide.observe(args["sql"], query_result_shape, envelope.artifacts)
+                            except Exception as exc:
+                                log.debug("[agent] optional query reminder skipped: %s", type(exc).__name__)
+                                _finish_guide = None
+                        if _finish_guide is None:
+                            self._turn_state().pop("finish_reports", None)
                     if query_result_shape and envelope.ok:
                         query_result_shape["artifact_preview_limited"] = envelope.data != tool_result
                         if _uses_fixed_query_contract:
@@ -5767,7 +6066,9 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         recovery["query_result_shape"] = query_result_shape
                         grain_review = query_result_shape.get("grain_review")
                         output_review = query_review_for_model(query_result_shape)
-                        if _sql_review_mode == "entity_grain" and grain_review:
+                        if grain_review and grain_review.get("kind") == "aggregate_input":
+                            query_diagnostics = self._aggregate_grain_feedback(grain_review)
+                        elif _sql_review_mode == "entity_grain" and grain_review:
                             query_diagnostics = {
                                 "rows_returned": query_result_shape["rows_returned"],
                                 "coverage": query_result_shape["coverage"],
@@ -5897,21 +6198,42 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         _force_propose = True
                         continue
 
-                # App/evaluation-specific output contract gate. The base class
-                # returns an empty prompt, preserving normal product behavior.
+                # Mandatory execution checks take priority over all optional repairs.
                 _final_answer_prompt = self._final_answer_quality_prompt(full_content)
+                # A protocol adapter may bind this candidate to a verified read.
+                # Use the same spelling for retries, provenance and delivery.
+                _binding = self._turn_state().pop("sql_layout_binding", None)
+                if _binding is not None:
+                    full_content, _layout_audit = _binding
+                    yield {"type": "sql_layout_review", **_layout_audit}
                 _projection_review = self._turn_state().pop("final_projection_review", None)
+                _grain_status = self._turn_state().pop("final_grain_status", None)
+                _latest_status = self._turn_state().pop("final_latest_status", None)
+                _result_status = self._turn_state().pop("final_result_status", None)
+                _review_status = _grain_status or _latest_status or _result_status
                 if _projection_review is not None:
                     yield {"type": "output_projection_review", **_projection_review}
+                _contract_repair = (
+                    (_uses_fixed_query_contract or _sql_review_mode == PROJECTION_ROLES_MODE or bool(_review_status))
+                    and _final_answer_prompt.startswith(REPAIR_PREFIX)
+                )
+                # Reserve one iteration for re-execution and another for submission.
+                _late_optional = (
+                    (_sql_review_mode == PROJECTION_ROLES_MODE or bool(_review_status)) and _contract_repair
+                    and _iteration + 2 >= self.MAX_ITERATIONS
+                )
                 if (
-                    _final_answer_prompt
+                    _final_answer_prompt and not _late_optional
                     and _final_answer_gate_retries < self.FINAL_ANSWER_GATE_RETRIES
                 ):
                     _final_answer_gate_retries += 1
                     self._final_answer_gate_retry_count = _final_answer_gate_retries
-                    if _uses_fixed_query_contract and _final_answer_prompt.startswith(REPAIR_PREFIX):
+                    if _contract_repair:
                         self._turn_state()["candidate_contract_repair_used"] = True
-                        yield {"type": "output_contract_repair"}
+                        event = {"type": "output_contract_repair"}
+                        if _review_status:
+                            event["status"] = _review_status
+                        yield event
                     messages.extend([
                         {"role": "assistant", "content": full_content},
                         {"role": "user", "content": _final_answer_prompt},

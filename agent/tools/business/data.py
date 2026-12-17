@@ -13,6 +13,7 @@ from agent.candidate_contract import (
     OBSERVATION_HORIZON_CHECK, POPULATION_COVERAGE_CHECK, PRESENTATION_CONTRACT_MODE,
     TIME_PREDICATES_CHECK, VALUE_CONTRACT_MODES, candidate_execution_key,
 )
+from agent.projection_roles import PROJECTION_ROLES_MODE
 from agent.query_diagnostics import (
     describe_query_result, inspect_query_grain, inspect_query_output_contract,
 )
@@ -796,6 +797,11 @@ class DataToolsMixin:
     def _needs_routed_statement(self, contract) -> bool:
         return (
             contract is not None or getattr(self, "_candidate_review_check", "") == OBSERVATION_HORIZON_CHECK
+            or getattr(self, "_sql_review_mode", "") == PROJECTION_ROLES_MODE
+            or getattr(self, "_guide_query_finish", False)
+            or (getattr(self, "_review_aggregate_grain", False) and "aggregate_grain" in self._turn_state())
+            or (getattr(self, "_review_latest_record", False) and "latest_record" in self._turn_state())
+            or (getattr(self, "_result_checks_active", False) and "result_reviews" in self._turn_state())
             or self._source_review_evidence() is not None
         )
 
@@ -819,6 +825,27 @@ class DataToolsMixin:
                     len(frame) > MAX_DISPLAY_ROWS or len(frame.columns) > MAX_DISPLAY_COLUMNS
                 )
             shape = describe_query_result(frame, source_preview_limited=limited)
+            # The evidence claim carries the requested SQL. Only reference it if
+            # the routed read actually used this source and this exact statement.
+            if (getattr(self, "_guide_query_finish", False) and src is self.data_source
+                    and routed_sql and routed_sql.strip() == sql.strip()):
+                shape["_finish_bound"] = True
+            if routed_sql and getattr(self, "_review_aggregate_grain", False):
+                grain = self._turn_state().get("aggregate_grain")
+                if grain and grain[0] is src and len(self._all_sources) == 1:
+                    from agent.aggregate_grain import review_aggregate_grain
+
+                    review = review_aggregate_grain(routed_sql, getattr(src, "query_dialect", "duckdb"), frame, grain[1])
+                    if review:
+                        shape["grain_review"] = {"kind": "aggregate_input", **review}
+                    final_grain = self._turn_state().get("final_grain")
+                    if final_grain is not None:
+                        final_grain.observe(src, routed_sql, shape.get("grain_review"), frame=frame)
+            if routed_sql and getattr(self, "_sql_review_mode", "") == PROJECTION_ROLES_MODE:
+                # Private turn evidence only. Do not add a hint to an exploratory tool response.
+                projection = self._turn_state().get("projection_roles")
+                if projection is not None:
+                    projection.observe(src, routed_sql, 0 if frame.empty else len(frame.columns))
             output_review = None
             review_check = getattr(self, "_candidate_review_check", "")
             observe_horizon = review_check == OBSERVATION_HORIZON_CHECK and routed_sql is not None
@@ -845,6 +872,21 @@ class DataToolsMixin:
                         shape["output_review"] = output_review
                         if check_metric_binding and routed_sql is not None:
                             shape["reviewed_statement_key"] = candidate_execution_key(routed_sql)
+            if routed_sql and getattr(self, "_result_checks_active", False) and len(self._all_sources) == 1:
+                for name, checker in self._turn_state().get("result_reviews", {}).items():
+                    try:
+                        observation = checker.observe(src, routed_sql, frame)
+                    except Exception as exc:
+                        log.debug("[tools] optional %s observation skipped: %s", name, type(exc).__name__)
+                        continue
+                    if observation:
+                        shape.setdefault("output_review", {})[name] = observation
+            if routed_sql and getattr(self, "_review_latest_record", False) and len(self._all_sources) == 1:
+                latest = self._turn_state().get("latest_record")
+                if latest is not None:
+                    status = latest.observe(src, routed_sql)
+                    if status:
+                        shape.setdefault("output_review", {})["latest_record"] = {"status": status}
             if check_metric_binding:
                 # Exploration need not declare a contract. Keep the distinction in
                 # the audit, not as a repeated instruction on every model tool result.
