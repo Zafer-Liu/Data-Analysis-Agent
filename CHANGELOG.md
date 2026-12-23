@@ -2,6 +2,12 @@
 
 All notable changes to Business Analytics Agent are documented in this file.
 
+## [1.7.1](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.7.0...v1.7.1) (2026-12-23)
+
+### Bug Fixes
+
+* **auth:** enforce email code attempt limits, send quotas, IP rate limits, and local-mode gating ([ea2ea42](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/ea2ea426d5225e571ade357fcb602eb0fd9aadd4))
+
 ## [1.7.0](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.6.1...v1.7.0) (2026-12-17)
 
 ### Features

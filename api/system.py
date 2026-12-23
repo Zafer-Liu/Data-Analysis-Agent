@@ -29,7 +29,7 @@ _directory_picker_lock = threading.Lock()
 PROJECT_ROOT = resource_root()
 
 # ── Current version (updated by scripts/update-frontend-version.ps1) ──
-CURRENT_VERSION = "v1.7.0"
+CURRENT_VERSION = "v1.7.1"
 
 # ── GitHub Releases API ──
 GITHUB_OWNER = "Zafer-Liu"
