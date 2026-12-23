@@ -31,6 +31,14 @@ _LOCK = threading.Lock()
 _CODE_TTL_MINUTES = 5
 # Minimum seconds between code sends for the same email
 _CODE_RESEND_SECONDS = 60
+# Maximum wrong guesses before an active verification code is invalidated
+_CODE_MAX_ATTEMPTS = max(1, int(os.environ.get("BAA_EMAIL_CODE_MAX_ATTEMPTS", "5")))
+# Maximum code sends per email within a rolling 1-hour window
+_CODE_MAX_SENDS_PER_HOUR = max(1, int(os.environ.get("BAA_EMAIL_CODE_MAX_PER_HOUR", "5")))
+_CODE_TOTAL_MAX_SENDS_PER_HOUR = max(
+    _CODE_MAX_SENDS_PER_HOUR,
+    int(os.environ.get("BAA_EMAIL_CODE_TOTAL_MAX_PER_HOUR", "8")),
+)
 _DESKTOP_TOKEN_TTL_DAYS = max(1, int(os.environ.get("BAA_DESKTOP_TOKEN_TTL_DAYS", "30")))
 REFERRAL_INVITER_BONUS = max(0, int(os.environ.get("BAA_REFERRAL_INVITER_BONUS", "10000000")))
 REFERRAL_INVITEE_BONUS = max(0, int(os.environ.get("BAA_REFERRAL_INVITEE_BONUS", "4000000")))
@@ -72,14 +80,26 @@ def _ensure_schema() -> None:
                 created_at    TEXT NOT NULL DEFAULT (datetime('now'))
             );
             CREATE TABLE IF NOT EXISTS email_codes (
-                email      TEXT NOT NULL,
-                code       TEXT NOT NULL,
-                purpose    TEXT NOT NULL DEFAULT 'register',
-                expires_at TEXT NOT NULL,
-                used       INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                email           TEXT NOT NULL,
+                code            TEXT NOT NULL,
+                purpose         TEXT NOT NULL DEFAULT 'register',
+                expires_at      TEXT NOT NULL,
+                used            INTEGER NOT NULL DEFAULT 0,
+                failed_attempts INTEGER NOT NULL DEFAULT 0,
+                created_at      TEXT NOT NULL DEFAULT (datetime('now')),
                 PRIMARY KEY (email, code)
             );
+            CREATE TABLE IF NOT EXISTS email_code_sends (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                email      TEXT NOT NULL,
+                purpose    TEXT NOT NULL DEFAULT 'register',
+                ip_address TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_email_code_sends_email_purpose_created
+                ON email_code_sends(email, purpose, created_at);
+            CREATE INDEX IF NOT EXISTS idx_email_code_sends_email_created
+                ON email_code_sends(email, created_at);
             CREATE TABLE IF NOT EXISTS daily_usage (
                 user_id     TEXT NOT NULL,
                 date        TEXT NOT NULL,
@@ -229,6 +249,10 @@ def _ensure_schema() -> None:
         if "purpose" not in email_code_cols:
             conn.execute(
                 "ALTER TABLE email_codes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'register'"
+            )
+        if "failed_attempts" not in email_code_cols:
+            conn.execute(
+                "ALTER TABLE email_codes ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0"
             )
         usage_event_cols = {
             row[1]
@@ -458,11 +482,19 @@ def generate_code() -> str:
     return f"{secrets.randbelow(1000000):06d}"
 
 
-def store_email_code(email: str, code: str, purpose: str = "register") -> None:
+def store_email_code(
+    email: str,
+    code: str,
+    purpose: str = "register",
+    ip_address: str = "",
+) -> None:
     """Store a verification code with expiry. Deletes previous unused codes."""
+    email = str(email or "").strip().lower()
     purpose = str(purpose or "register")[:40]
+    ip_address = str(ip_address or "")[:64]
     now = datetime.now(_CN_TZ)
     expires = now + timedelta(minutes=_CODE_TTL_MINUTES)
+    send_cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
     with _LOCK:
         conn = _get_conn()
         try:
@@ -476,9 +508,18 @@ def store_email_code(email: str, code: str, purpose: str = "register") -> None:
             )
             conn.execute(
                 """INSERT OR REPLACE INTO email_codes
-                   (email, code, purpose, expires_at, used)
-                   VALUES (?, ?, ?, ?, 0)""",
-                (email, code, purpose, expires.strftime("%Y-%m-%d %H:%M:%S")),
+                   (email, code, purpose, expires_at, used, failed_attempts)
+                   VALUES (?, ?, ?, ?, 0, 0)""",
+                (email, str(code or "").strip(), purpose, expires.strftime("%Y-%m-%d %H:%M:%S")),
+            )
+            conn.execute(
+                "DELETE FROM email_code_sends WHERE created_at < ?",
+                (send_cutoff,),
+            )
+            conn.execute(
+                """INSERT INTO email_code_sends (email, purpose, ip_address)
+                   VALUES (?, ?, ?)""",
+                (email, purpose, ip_address),
             )
             conn.commit()
         finally:
@@ -487,45 +528,116 @@ def store_email_code(email: str, code: str, purpose: str = "register") -> None:
 
 def can_resend(email: str, purpose: str = "register") -> bool:
     """Return True if enough time has passed since the last code was sent."""
+    email = str(email or "").strip().lower()
+    purpose = str(purpose or "register")[:40]
     conn = _get_conn()
     try:
-        row = conn.execute(
+        send_row = conn.execute(
+            """SELECT created_at FROM email_code_sends
+               WHERE email = ? AND purpose = ?
+               ORDER BY created_at DESC LIMIT 1""",
+            (email, purpose),
+        ).fetchone()
+        code_row = conn.execute(
             """SELECT created_at FROM email_codes
                WHERE email = ? AND purpose = ?
                ORDER BY created_at DESC LIMIT 1""",
-            (email, str(purpose or "register")[:40]),
+            (email, purpose),
         ).fetchone()
-        if not row:
+        candidates = [
+            row["created_at"]
+            for row in (send_row, code_row)
+            if row and row["created_at"]
+        ]
+        if not candidates:
             return True
-        last = datetime.strptime(row["created_at"], "%Y-%m-%d %H:%M:%S").replace(
-            tzinfo=timezone.utc
+        last = max(
+            datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            for ts in candidates
         )
         return (datetime.now(timezone.utc) - last).total_seconds() >= _CODE_RESEND_SECONDS
     finally:
-            conn.close()
+        conn.close()
+
+
+def within_hourly_code_limit(email: str, purpose: str = "register") -> bool:
+    """Return True if the email is still within rolling 1-hour send quotas."""
+    email = str(email or "").strip().lower()
+    purpose = str(purpose or "register")[:40]
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    conn = _get_conn()
+    try:
+        purpose_count = conn.execute(
+            """SELECT COUNT(*) FROM email_code_sends
+               WHERE email = ? AND purpose = ? AND created_at >= ?""",
+            (email, purpose, cutoff),
+        ).fetchone()[0]
+        total_count = conn.execute(
+            """SELECT COUNT(*) FROM email_code_sends
+               WHERE email = ? AND created_at >= ?""",
+            (email, cutoff),
+        ).fetchone()[0]
+        return (
+            purpose_count < _CODE_MAX_SENDS_PER_HOUR
+            and total_count < _CODE_TOTAL_MAX_SENDS_PER_HOUR
+        )
+    finally:
+        conn.close()
 
 
 def consume_email_code(email: str, code: str, purpose: str = "register") -> bool:
-    """Verify and consume a code. Returns True if valid, False otherwise."""
+    """Verify and consume a code with bounded failed attempts.
+
+    Wrong guesses increment ``failed_attempts`` atomically and delete the
+    active code once ``_CODE_MAX_ATTEMPTS`` is reached.
+    """
+    email = str(email or "").strip().lower()
+    code = str(code or "").strip()
+    purpose = str(purpose or "register")[:40]
     with _LOCK:
         conn = _get_conn()
+        conn.isolation_level = None
         try:
+            conn.execute("BEGIN IMMEDIATE")
             now = datetime.now(_CN_TZ).strftime("%Y-%m-%d %H:%M:%S")
             row = conn.execute(
-                """SELECT 1 FROM email_codes
-                   WHERE email = ? AND code = ? AND purpose = ? AND used = 0
-                     AND expires_at > ?""",
-                (email, code, str(purpose or "register")[:40], now),
+                """SELECT code, failed_attempts FROM email_codes
+                   WHERE email = ? AND purpose = ? AND used = 0
+                     AND expires_at > ?
+                   ORDER BY created_at DESC LIMIT 1""",
+                (email, purpose, now),
             ).fetchone()
             if not row:
+                conn.execute("COMMIT")
                 return False
-            conn.execute(
-                """UPDATE email_codes SET used = 1
-                   WHERE email = ? AND code = ? AND purpose = ?""",
-                (email, code, str(purpose or "register")[:40]),
-            )
-            conn.commit()
-            return True
+            stored_code = str(row["code"])
+            if secrets.compare_digest(stored_code, code):
+                conn.execute(
+                    """UPDATE email_codes SET used = 1
+                       WHERE email = ? AND code = ? AND purpose = ?""",
+                    (email, stored_code, purpose),
+                )
+                conn.execute("COMMIT")
+                return True
+            attempts = int(row["failed_attempts"] or 0) + 1
+            if attempts >= _CODE_MAX_ATTEMPTS:
+                conn.execute(
+                    """DELETE FROM email_codes
+                       WHERE email = ? AND purpose = ? AND used = 0""",
+                    (email, purpose),
+                )
+            else:
+                conn.execute(
+                    """UPDATE email_codes SET failed_attempts = ?
+                       WHERE email = ? AND code = ? AND purpose = ?""",
+                    (attempts, email, stored_code, purpose),
+                )
+            conn.execute("COMMIT")
+            return False
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
         finally:
             conn.close()
 

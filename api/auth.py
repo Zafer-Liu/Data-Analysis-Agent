@@ -10,12 +10,16 @@ Three run modes govern behaviour (see :func:`run_mode`):
 from __future__ import annotations
 
 import base64
+from collections import deque
 import io
 import json
 import logging
+import math
 import os
 import re
 import secrets
+import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -25,13 +29,18 @@ from data.auth_store import (
     create_user, verify_user, get_user_by_id, get_user_by_email,
     reset_user_password,
     check_quota, DAILY_TOKEN_LIMIT,
-    generate_code, store_email_code, can_resend, consume_email_code,
+    generate_code, store_email_code, can_resend, within_hourly_code_limit,
+    consume_email_code,
     record_auth_event,
     get_or_create_referral_code, get_referral_stats,
     get_sponsor_prompt_status, mark_sponsor_prompt_shown,
     save_desktop_token, get_desktop_token, clear_desktop_token,
 )
-from data.email_sender import send_code as _send_email_code, is_configured as _smtp_configured
+from data.email_sender import (
+    send_code as _send_email_code,
+    send_password_reset_notice as _send_password_reset_notice,
+    is_configured as _smtp_configured,
+)
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +52,112 @@ _SPONSOR_TOKEN_CONTRACTS = {
     "usdc": "0x74b7F16337b8972027F6196A17a631aC6dE26d22",
 }
 _DESKTOP_CLOUD_USER_AGENT = "BusinessAnalyticsAgentDesktop/1.3"
+_RATE_LIMIT_MAX_KEYS = 10_000
+
+
+class _SlidingWindowRateLimiter:
+    """Thread-safe bounded sliding-window rate limiter keyed by bucket and IP."""
+
+    def __init__(self, max_keys: int = _RATE_LIMIT_MAX_KEYS) -> None:
+        self._max_keys = max(100, int(max_keys))
+        self._lock = threading.Lock()
+        self._hits: dict[str, deque[float]] = {}
+
+    def allow(self, key: str, limit: int, window_seconds: int) -> tuple[bool, int]:
+        """Return ``(allowed, retry_after_seconds)``."""
+        limit = max(1, int(limit))
+        window = max(1, int(window_seconds))
+        now = time.monotonic()
+        cutoff = now - window
+        with self._lock:
+            if len(self._hits) >= self._max_keys and key not in self._hits:
+                stale_keys = [
+                    k for k, dq in self._hits.items()
+                    if not dq or dq[-1] <= cutoff
+                ]
+                for stale in stale_keys:
+                    self._hits.pop(stale, None)
+                if len(self._hits) >= self._max_keys:
+                    oldest_key = min(
+                        self._hits,
+                        key=lambda k: self._hits[k][-1] if self._hits[k] else 0.0,
+                    )
+                    self._hits.pop(oldest_key, None)
+
+            dq = self._hits.get(key)
+            if dq is None:
+                dq = deque()
+                self._hits[key] = dq
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= limit:
+                retry_after = max(1, int(math.ceil(window - (now - dq[0]))))
+                return False, retry_after
+            dq.append(now)
+            return True, 0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
+
+
+_RATE_LIMITER = _SlidingWindowRateLimiter()
+
+
+def reset_auth_rate_limits() -> None:
+    """Clear in-memory auth rate limit counters (intended for tests)."""
+    _RATE_LIMITER.reset()
+
+
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    try:
+        return max(minimum, int(os.environ.get(name, str(default))))
+    except (TypeError, ValueError):
+        return max(minimum, default)
+
+
+def _client_ip() -> str:
+    """Resolve client IP without trusting client-spoofable forwarding headers."""
+    if is_cloud_managed():
+        forwarded = (request.headers.get("X-Forwarded-For") or "").strip()
+        if forwarded:
+            parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+            if parts:
+                # Take the rightmost hop appended by the trusted edge proxy.
+                return parts[-1].split("%", 1)[0][:64]
+    return str(request.remote_addr or "").split("%", 1)[0][:64]
+
+
+def _require_auth_enabled():
+    """Block credential endpoints when running in local-only mode."""
+    if run_mode() == "local":
+        return jsonify({"error": "本地模式未启用账号认证"}), 403
+    return None
+
+
+def _enforce_ip_rate_limit(
+    bucket: str,
+    *,
+    limit: int,
+    email: str = "",
+    event_type: str = "",
+):
+    window = _env_int("BAA_AUTH_RATE_WINDOW_SECONDS", 900)
+    allowed, retry_after = _RATE_LIMITER.allow(
+        f"{bucket}:{_client_ip()}", limit, window
+    )
+    if allowed:
+        return None
+    _audit_auth(
+        event_type or bucket,
+        False,
+        email=email,
+        detail="ip_rate_limited",
+    )
+    resp = jsonify({"error": "请求过于频繁，请稍后再试"})
+    resp.status_code = 429
+    resp.headers["Retry-After"] = str(retry_after)
+    return resp
 
 
 def _quota_with_model(uid: str) -> dict:
@@ -79,7 +194,7 @@ def _audit_auth(event_type: str, success: bool, *, user_id: str = "", email: str
             success=success,
             user_id=user_id,
             email=email,
-            ip_address=str(request.remote_addr or ""),
+            ip_address=_client_ip(),
             user_agent=str(request.user_agent.string or ""),
             detail=detail,
         )
@@ -346,23 +461,39 @@ def login_page():
 
 @bp.post("/api/auth/send-code")
 def send_verification_code():
+    disabled = _require_auth_enabled()
+    if disabled:
+        return disabled
+
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
-    if not email or "@" not in email:
-        return jsonify({"error": "请输入有效邮箱"}), 400
 
     if is_desktop_cloud_client():
         payload, status = _cloud_proxy("POST", "/api/auth/send-code", data)
         return jsonify(payload), status
 
+    limited = _enforce_ip_rate_limit(
+        "send_code",
+        limit=_env_int("BAA_AUTH_SEND_IP_LIMIT", 15),
+        email=email,
+        event_type="register_code",
+    )
+    if limited:
+        return limited
+
+    if not email or "@" not in email:
+        return jsonify({"error": "请输入有效邮箱"}), 400
+
     if not can_resend(email, purpose="register"):
         return jsonify({"error": "发送太频繁，请 60 秒后再试"}), 429
+    if not within_hourly_code_limit(email, purpose="register"):
+        return jsonify({"error": "验证码发送次数已达上限，请 1 小时后再试"}), 429
 
     if not _smtp_configured():
         return jsonify({"error": "邮件服务未配置，请联系管理员"}), 503
 
     code = generate_code()
-    store_email_code(email, code, purpose="register")
+    store_email_code(email, code, purpose="register", ip_address=_client_ip())
 
     ok = _send_email_code(email, code, purpose="register")
     if not ok:
@@ -377,6 +508,10 @@ def send_verification_code():
 
 @bp.post("/api/auth/register")
 def register():
+    disabled = _require_auth_enabled()
+    if disabled:
+        return disabled
+
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
     code = (data.get("code") or "").strip()
@@ -392,6 +527,15 @@ def register():
             save_desktop_token(user.get("id", ""), user.get("email", ""), payload["desktop_token"])
             payload = {k: v for k, v in payload.items() if k != "desktop_token"}
         return jsonify(payload), status
+
+    limited = _enforce_ip_rate_limit(
+        "register",
+        limit=_env_int("BAA_AUTH_VERIFY_IP_LIMIT", 20),
+        email=email,
+        event_type="register",
+    )
+    if limited:
+        return limited
 
     if not email or "@" not in email:
         return jsonify({"error": "请输入有效邮箱"}), 400
@@ -424,6 +568,10 @@ def register():
 
 @bp.post("/api/auth/login")
 def login():
+    disabled = _require_auth_enabled()
+    if disabled:
+        return disabled
+
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
     password = data.get("password") or ""
@@ -437,6 +585,15 @@ def login():
             save_desktop_token(user.get("id", ""), user.get("email", ""), payload["desktop_token"])
             payload = {k: v for k, v in payload.items() if k != "desktop_token"}
         return jsonify(payload), status
+
+    limited = _enforce_ip_rate_limit(
+        "login",
+        limit=_env_int("BAA_AUTH_VERIFY_IP_LIMIT", 20),
+        email=email,
+        event_type="login",
+    )
+    if limited:
+        return limited
 
     if not email or not password:
         return jsonify({"error": "请输入邮箱和密码"}), 400
@@ -461,6 +618,10 @@ def login():
 
 @bp.post("/api/auth/password-reset/send-code")
 def send_password_reset_code():
+    disabled = _require_auth_enabled()
+    if disabled:
+        return disabled
+
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
 
@@ -469,6 +630,15 @@ def send_password_reset_code():
             "POST", "/api/auth/password-reset/send-code", data
         )
         return jsonify(payload), status
+
+    limited = _enforce_ip_rate_limit(
+        "send_code",
+        limit=_env_int("BAA_AUTH_SEND_IP_LIMIT", 15),
+        email=email,
+        event_type="password_reset_code",
+    )
+    if limited:
+        return limited
 
     if not email or "@" not in email:
         return jsonify({"error": "请输入有效邮箱"}), 400
@@ -486,9 +656,11 @@ def send_password_reset_code():
 
     if not can_resend(email, purpose="password_reset"):
         return jsonify({"error": "发送太频繁，请 60 秒后再试"}), 429
+    if not within_hourly_code_limit(email, purpose="password_reset"):
+        return jsonify({"error": "验证码发送次数已达上限，请 1 小时后再试"}), 429
 
     code = generate_code()
-    store_email_code(email, code, purpose="password_reset")
+    store_email_code(email, code, purpose="password_reset", ip_address=_client_ip())
     if not _send_email_code(email, code, purpose="password_reset"):
         return jsonify({"error": "验证码发送失败，请稍后重试"}), 500
 
@@ -503,6 +675,10 @@ def send_password_reset_code():
 
 @bp.post("/api/auth/password-reset")
 def password_reset():
+    disabled = _require_auth_enabled()
+    if disabled:
+        return disabled
+
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or "").strip().lower()
     code = (data.get("code") or "").strip()
@@ -513,6 +689,15 @@ def password_reset():
         if status == 200:
             clear_desktop_token()
         return jsonify(payload), status
+
+    limited = _enforce_ip_rate_limit(
+        "password_reset",
+        limit=_env_int("BAA_AUTH_VERIFY_IP_LIMIT", 20),
+        email=email,
+        event_type="password_reset",
+    )
+    if limited:
+        return limited
 
     if not email or "@" not in email:
         return jsonify({"error": "请输入有效邮箱"}), 400
@@ -538,6 +723,10 @@ def password_reset():
         return jsonify({"error": "密码重置失败，请稍后重试"}), 500
 
     session.clear()
+    try:
+        _send_password_reset_notice(user["email"])
+    except Exception:
+        log.exception("[auth] failed to send password reset notice to %s", user["email"])
     _audit_auth(
         "password_reset", True, user_id=user["id"], email=user["email"]
     )

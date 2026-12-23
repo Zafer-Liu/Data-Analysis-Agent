@@ -55,18 +55,17 @@ def _build_html(code: str, purpose: str = "register") -> str:
     )
 
 
-def send_code(to_email: str, code: str, purpose: str = "register") -> bool:
-    """Send verification code via Resend HTTP API. Returns True on success."""
+def _send_email(to_email: str, subject: str, html: str) -> bool:
+    """Send an HTML email via Resend HTTP API. Returns True on success."""
     if not is_configured():
         log.warning("[email] RESEND_API_KEY not configured")
         return False
 
-    subject, _, _ = _mail_copy(purpose)
     payload = json.dumps({
         "from": _RESEND_FROM,
         "to": [to_email],
         "subject": subject,
-        "html": _build_html(code, purpose),
+        "html": html,
     }).encode("utf-8")
 
     req = urllib.request.Request(
@@ -93,3 +92,25 @@ def send_code(to_email: str, code: str, purpose: str = "register") -> bool:
     except Exception as e:
         log.warning("[email] Resend failed: %s", e)
         return False
+
+
+def send_code(to_email: str, code: str, purpose: str = "register") -> bool:
+    """Send verification code via Resend HTTP API. Returns True on success."""
+    subject, _, _ = _mail_copy(purpose)
+    return _send_email(to_email, subject, _build_html(code, purpose))
+
+
+def send_password_reset_notice(to_email: str) -> bool:
+    """Send a best-effort security alert after a password reset completes."""
+    if not is_configured():
+        return False
+    subject = "智析Agent — 密码已重置通知"
+    html = (
+        '<div style="font-family:system-ui,sans-serif;max-width:400px;margin:0 auto;padding:32px">'
+        '<h2 style="color:#6366f1;margin:0 0 16px">智析Agent · 安全通知</h2>'
+        '<p style="color:#475569;font-size:14px">你的账号密码刚刚已被重置，所有先前的登录会话已自动退出。</p>'
+        '<p style="color:#475569;font-size:14px">如果这不是你本人的操作，请立即再次重置密码或联系管理员处理。</p>'
+        '<p style="color:#94a3b8;font-size:12px">这是一封系统安全提醒邮件，请勿回复。</p>'
+        '</div>'
+    )
+    return _send_email(to_email, subject, html)
