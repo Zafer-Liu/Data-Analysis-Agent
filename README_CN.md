@@ -18,7 +18,7 @@
 ![Plotly](https://img.shields.io/badge/Visualization-Plotly-3F4F75.svg)
 ![LLM](https://img.shields.io/badge/LLM-OpenAI%20Compatible-green.svg)
 ![Charts](https://img.shields.io/badge/Charts-41_Types-orange.svg)
-![License](https://img.shields.io/badge/License-CC%20BY--NC%204.0-blue.svg)
+![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)
 
 </div>
 
@@ -830,10 +830,9 @@ outputs/charts
 
 ## 📄 License
 
-本软件采用 **CC BY-NC 4.0** 授权，并已申请中国计算机软件著作权（受理号 2026R11S0817877，软件名称：自然语言交互式经营数据分析软件 V1.0）。
-完整条款见 [LICENSE](./LICENSE) 文件。
+本项目采用 **Apache License 2.0**（OSI 认证开源许可证）授权：个人与商业用户均可免费使用、修改和再分发，商业用途（含企业内部商用、集成到商业产品）无需额外付费，分发时保留版权与许可证声明并标注修改即可。完整条款见 [LICENSE](./LICENSE) 与 [NOTICE](./NOTICE) 文件。
 
-> 禁止未授权商业使用；商用请联系作者另行签署商业授权书。
+本软件已申请中国计算机软件著作权登记（受理号 2026R11S0817877，软件名称：自然语言交互式经营数据分析软件 V1.0）。第三方组件与外部模型权重（如 Google TimesFM 权重，仅限非商业研究）仍遵循其各自的许可证条款。
 
 ---
 

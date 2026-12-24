@@ -10,3 +10,8 @@
 *.ttf binary
 *.sqlite binary
 *.db binary
+
+# GitHub language statistics: exclude vendored libraries, draw.io bundles and compiled frontend assets
+static/drawio/** linguist-vendored
+static/vendor/** linguist-vendored
+static/dist/** linguist-generated

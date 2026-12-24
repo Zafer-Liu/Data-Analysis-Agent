@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use Sage Agent (Data Analysis Agent) in your research, please cite it using this metadata."
+type: software
+title: "Sage Agent (Data Analysis Agent)"
+abstract: "Self-hosted conversational AI data analysis workspace that turns natural-language questions over spreadsheets, PDF tables, and SQL databases into verifiable SQL, charts, statistical modeling, and time-series forecasts, with Excel, Word, and PowerPoint report export."
+authors:
+  - name: "Zafer-Liu"
+    website: "https://www.zaferliu.me"
+license: Apache-2.0
+version: 1.7.1
+date-released: 2026-12-23
+url: "https://sage-agent.online/en"
+repository-code: "https://github.com/Zafer-Liu/Data-Analysis-Agent"
+keywords:
+  - data analysis
+  - text-to-SQL
+  - natural language to SQL
+  - LLM agent
+  - business intelligence
+  - data visualization
+  - statistical modeling
+  - time series forecasting

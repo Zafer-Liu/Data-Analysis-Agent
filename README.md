@@ -1,10 +1,10 @@
 <p align="center"><strong>English</strong> · <a href="./README_CN.md">简体中文</a></p>
 
-<h1 align="center">Data Analysis Agent</h1>
+<h1 align="center">Sage Agent (Data Analysis Agent)</h1>
 
 <p align="center"><strong>Ask your data. Get SQL, charts, and business insights.</strong></p>
 
-<p align="center">A conversational workspace for business analysis, from spreadsheets to SQL databases.</p>
+<p align="center">Sage Agent (智析 Agent, also published as <strong>Data Analysis Agent</strong>) is a self-hosted conversational workspace for business data analysis — from spreadsheets and CSV files to SQL databases, with verifiable SQL, statistical modeling, time-series forecasts, and Word, PowerPoint, and Excel reports.</p>
 
 <div align="center">
 
@@ -18,7 +18,7 @@
 ![Plotly](https://img.shields.io/badge/Visualization-Plotly-3F4F75.svg)
 ![LLM](https://img.shields.io/badge/LLM-OpenAI%20Compatible-green.svg)
 ![Charts](https://img.shields.io/badge/Charts-41_Types-orange.svg)
-![License](https://img.shields.io/badge/License-CC%20BY--NC%204.0-blue.svg)
+![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)
 
 </div>
 
@@ -781,10 +781,9 @@ We've hit a few deeply challenging, high-value problems. If you love solving har
 
 ## 📄 License
 
-This software is licensed under **CC BY-NC 4.0** and a Chinese software copyright registration has been applied for (Acceptance No. 2026R11S0817877, Software: Natural-Language Interactive Business Data Analysis Software V1.0).
-See the [LICENSE](./LICENSE) file for the full terms.
+This project is licensed under the **Apache License 2.0** (OSI-approved open-source license). Commercial use — including internal business use and integration into commercial products — is permitted free of charge under the license terms. See the [LICENSE](./LICENSE) and [NOTICE](./NOTICE) files for full terms and copyright/registration details.
 
-> Unauthorized commercial use is prohibited; contact the author for a separate commercial license.
+Chinese software copyright registration has been applied for (Acceptance No. 2026R11S0817877, Software: Natural-Language Interactive Business Data Analysis Software V1.0). Third-party components and external model weights (e.g., Google TimesFM weights, non-commercial research terms) remain subject to their respective licenses.
 
 ---
 
