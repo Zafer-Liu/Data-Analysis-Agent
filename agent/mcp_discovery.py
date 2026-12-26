@@ -123,6 +123,10 @@ def search_mcp_catalog(
             score += 20
         overlap = query_tokens.intersection(keywords)
         score += len(overlap) * 8
+        # A Chinese sentence is usually a single token. Match configured phrases
+        # inside it without treating a generic short English substring as a hit.
+        if any(len(k) >= 2 and re.search(r'[一-鿿]', k) and k in query_raw for k in keywords):
+            score += 14
         for token in query_tokens:
             if len(token) >= 3 and token in normalized_name:
                 score += 6

@@ -23,8 +23,11 @@ class ExtractedTableDataSource(DataSource):
     the network.
     """
 
-    def __init__(self, name: str, tables: dict[str, pd.DataFrame]) -> None:
+    def __init__(self, name: str, tables: dict[str, pd.DataFrame], *,
+                 source_url: str = "", fetched_at: str = "") -> None:
         self.name = str(name or "网页表格").strip() or "网页表格"
+        self.source_url = source_url
+        self.fetched_at = fetched_at
         self._conn = _new_conn()
         self._tables: List[str] = []
         for raw_name, frame in tables.items():

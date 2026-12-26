@@ -3,7 +3,7 @@ name: data
 description: 查看数据结构、质量和可分析性（schema 数据概览 profiling）
 icon: 🔍
 tags: [mode-business, mode-ml, mode-empirical, data-preparation, profiling]
-allowedTools: [get_schema, get_table_detail, query_data, profile_data, generate_chart]
+allowedTools: [get_schema, get_table_detail, query_data, profile_data, generate_chart, export_query_result, verify_deliverables]
 ---
 # 数据诊断
 
@@ -16,6 +16,8 @@ allowedTools: [get_schema, get_table_detail, query_data, profile_data, generate_
 3. Use `profile_data` for data quality, missingness, type, and distribution diagnostics.
 4. Use `query_data` for small verification samples or targeted aggregates.
 5. Use `generate_chart` only when a compact diagnostic chart materially helps explain the data.
+6. For explicitly requested files, use `export_query_result` with the final
+   `query_data` result_ref, not a sample. Verify every requested filename before reporting delivery.
 
 ## Implementation reference
 

@@ -148,7 +148,8 @@ def _sample_rows(names, rows, limits, *, field_overhead=0):
 def _xlsx_metadata(path, limits, *, formulas='cached', cancel=None):
     if formulas not in ('cached', 'reject'):
         raise ImportFailure('unsupported_formula_policy', 'XLSX formulas must be cached or reject')
-    if path.stat().st_size > limits["max_xlsx_bytes"]:
+    size = path.getbuffer().nbytes if isinstance(path, io.BytesIO) else path.stat().st_size
+    if size > limits["max_xlsx_bytes"]:
         raise ImportFailure("xlsx_compressed_limit", "Workbook exceeds compressed XLSX limit; convert to CSV/Parquet")
     total = 0
     with zipfile.ZipFile(path) as archive:

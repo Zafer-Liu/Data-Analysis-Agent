@@ -1,17 +1,37 @@
-"""Bounded webpage reading tool for Agent-side configuration workflows."""
-
+"""Bounded public page reader for research and configuration workflows."""
 from __future__ import annotations
 
-import ipaddress
 import json
-import socket
-import urllib.parse
-import urllib.request
+import re
 from html.parser import HTMLParser
-from typing import Any
+from urllib.parse import urlsplit
 
+from infrastructure.public_web import open_public_url, public_link, validate_public_url as _validate_url
 
 _MAX_READ_BYTES = 768_000
+_DATA_LINK = re.compile(r"下载|附件|附表|原表|数据集|统计表|报表|download|dataset|spreadsheet|\b(?:csv|xlsx|json|pdf)\b", re.I)
+
+
+def candidate_links(base: str, anchors) -> list[dict]:
+    """Prefer real data attachments to navigation links; never synthesize paths."""
+    ranked = {}
+    for label, href in anchors:
+        url = public_link(base, href)
+        if not url:
+            continue
+        title = " ".join(str(label or "").split())[:140]
+        path = urlsplit(url).path.lower()
+        if path.endswith((".csv", ".json", ".xlsx")):
+            score = 3
+        elif path.endswith(".pdf") or _DATA_LINK.search(title + " " + path):
+            score = 2
+        elif title:
+            score = 1
+        else:
+            continue
+        if url not in ranked or ranked[url][0] < score:
+            ranked[url] = (score, {"url": url, "title": title})
+    return [item for _, item in sorted(ranked.values(), key=lambda row: -row[0])[:16]]
 
 
 class _PageTextExtractor(HTMLParser):
@@ -21,128 +41,95 @@ class _PageTextExtractor(HTMLParser):
         self._in_title = False
         self._skip_depth = 0
         self._chunks: list[str] = []
+        self.anchors = []
+        self._href = ""
+        self._label = []
+        self.table_count = 0
+        self.base = ""
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        lower = tag.lower()
-        if lower == "title":
+    def handle_starttag(self, tag, attrs):
+        if tag == "title":
             self._in_title = True
-        if lower in {"script", "style", "noscript", "svg", "canvas"}:
+        if tag in {"script", "style", "noscript", "svg", "canvas"}:
             self._skip_depth += 1
-        if lower in {"p", "div", "section", "article", "br", "li", "tr", "h1", "h2", "h3"}:
+        if self._skip_depth:
+            return
+        if tag == "base" and not self.base:
+            self.base = dict(attrs).get("href") or ""
+        if tag == "a":
+            props = dict(attrs)
+            self._href = props.get("href") or ""
+            self._label = [props.get("title") or props.get("aria-label") or ""]
+        if tag == "table":
+            self.table_count += 1
+        if tag in {"p", "div", "section", "article", "br", "li", "tr", "h1", "h2", "h3"}:
             self._chunks.append("\n")
 
-    def handle_endtag(self, tag: str) -> None:
-        lower = tag.lower()
-        if lower == "title":
+    def handle_endtag(self, tag):
+        if tag == "title":
             self._in_title = False
-        if lower in {"script", "style", "noscript", "svg", "canvas"} and self._skip_depth:
+        if tag in {"script", "style", "noscript", "svg", "canvas"} and self._skip_depth:
             self._skip_depth -= 1
-        if lower in {"p", "div", "section", "article", "li", "tr", "h1", "h2", "h3"}:
+        if tag == "a" and self._href:
+            self.anchors.append((" ".join(self._label), self._href))
+            self._href = ""
+        if tag in {"p", "div", "section", "article", "li", "tr", "h1", "h2", "h3"}:
             self._chunks.append("\n")
 
     def handle_data(self, data: str) -> None:
         text = " ".join(str(data or "").split())
-        if not text:
+        if not text or self._skip_depth:
             return
         if self._in_title:
             self.title = (self.title + " " + text).strip()
-        if not self._skip_depth:
-            self._chunks.append(text)
-            self._chunks.append(" ")
+        if self._href:
+            self._label.append(text)
+        self._chunks.extend((text, " "))
 
     def text(self) -> str:
-        lines: list[str] = []
-        for raw in "".join(self._chunks).splitlines():
-            line = " ".join(raw.split())
-            if line:
-                lines.append(line)
-        return "\n".join(lines)
+        return "\n".join(" ".join(line.split()) for line in "".join(self._chunks).splitlines() if line.strip())
 
 
-def browse_webpage(url: str, *, max_chars: int = 12000, timeout: int = 20) -> str:
-    """Fetch an HTTP(S) page and return bounded readable text."""
-    clean_url = _validate_url(url)
+def browse_webpage(url: str, *, max_chars: int = 12000, timeout: int = 20, research: bool = False):
+    """Keep the legacy text format for Hooks; put attachment links first for research."""
     max_chars = max(1000, min(int(max_chars or 12000), 30000))
-    request = urllib.request.Request(
-        clean_url,
-        headers={
-            "User-Agent": "BusinessAnalyticsAgent/1.0 (+hooks-auto-config)",
-            "Accept": "text/html,application/json,text/plain,*/*;q=0.8",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=max(1, min(int(timeout or 20), 60))) as response:
-        content_type = str(response.headers.get("Content-Type") or "")
-        raw = response.read(_MAX_READ_BYTES + 1)
-        if len(raw) > _MAX_READ_BYTES:
-            raw = raw[:_MAX_READ_BYTES]
-        charset = response.headers.get_content_charset() or "utf-8"
-        text = raw.decode(charset, errors="replace")
-        status = getattr(response, "status", 200)
-
+    headers = {"User-Agent": "BusinessAnalyticsAgent/1.0", "Accept": "text/html,application/json,text/plain,*/*"}
+    with open_public_url(url, headers=headers, timeout=max(1, min(int(timeout or 20), 60))) as (response, final_url):
+        status = response.status_code
+        if status >= 400:
+            raise ValueError(f"HTTP {status}")
+        content_type = response.headers.get("Content-Type", "")
+        raw = bytearray()
+        for chunk in response.iter_content(chunk_size=65536):
+            raw.extend(chunk)
+            if len(raw) > _MAX_READ_BYTES:
+                break
+    charset = re.search(r"charset=[\"']?([\w.-]+)", content_type, re.I)
+    try:
+        text = raw[:_MAX_READ_BYTES].decode(charset[1] if charset else "utf-8-sig")
+    except (UnicodeDecodeError, LookupError):
+        text = raw[:_MAX_READ_BYTES].decode("gb18030", errors="replace")
+    title, body, links, count = final_url, text, [], 0
     if "json" in content_type.lower():
-        body = _format_json_text(text)
         title = "JSON response"
+        try:
+            body = json.dumps(json.loads(text), ensure_ascii=False, indent=2)
+        except ValueError:
+            pass
     elif "html" in content_type.lower() or "<html" in text[:500].lower():
         parser = _PageTextExtractor()
         parser.feed(text)
-        title = parser.title or clean_url
-        body = parser.text()
-    else:
-        title = clean_url
-        body = text
-    body = body.strip()
-    if len(body) > max_chars:
-        body = body[:max_chars].rstrip() + "\n...[truncated]"
-    return "\n".join([
-        f"URL: {clean_url}",
-        f"HTTP status: {status}",
-        f"Content-Type: {content_type or 'unknown'}",
-        f"Title: {title}",
-        "",
-        body or "(no readable text extracted)",
-    ])
-
-
-def _format_json_text(text: str) -> str:
-    try:
-        parsed: Any = json.loads(text)
-    except Exception:
-        return text
-    return json.dumps(parsed, ensure_ascii=False, indent=2)
-
-
-def _validate_url(url: str) -> str:
-    raw = str(url or "").strip()
-    if not raw:
-        raise ValueError("url is required")
-    parsed = urllib.parse.urlparse(raw)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ValueError("only absolute http/https URLs are supported")
-    host = parsed.hostname or ""
-    if not host:
-        raise ValueError("URL host is required")
-    _reject_private_host(host)
-    return urllib.parse.urlunparse(parsed)
-
-
-def _reject_private_host(host: str) -> None:
-    lowered = host.lower().strip(".")
-    if lowered in {"localhost", "127.0.0.1", "::1"} or lowered.endswith(".localhost"):
-        raise ValueError("local/private network URLs are not allowed")
-    addresses: set[str] = set()
-    try:
-        for item in socket.getaddrinfo(host, None):
-            addresses.add(item[4][0])
-    except socket.gaierror as exc:
-        raise ValueError(f"cannot resolve URL host: {host}") from exc
-    for address in addresses:
-        ip = ipaddress.ip_address(address)
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            raise ValueError("local/private network URLs are not allowed")
+        parser.close()
+        title, body, count = parser.title or final_url, parser.text(), parser.table_count
+        if research:
+            links = candidate_links(public_link(final_url, parser.base) or final_url, parser.anchors)
+    truncated = len(raw) > _MAX_READ_BYTES or len(body) > max_chars
+    body = body.strip()[:max_chars]
+    if research:
+        return {"url": final_url, "title": title[:300], "table_count": count,
+                "truncated": truncated, "links": links, "text": body}
+    if truncated:
+        body += "\n...[truncated]"
+    return "\n".join([f"URL: {final_url}", f"HTTP status: {status}",
+                      f"Content-Type: {content_type or 'unknown'}", f"Title: {title}", "",
+                      body or "(no readable text extracted)"])

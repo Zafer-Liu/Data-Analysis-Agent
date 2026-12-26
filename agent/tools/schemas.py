@@ -101,7 +101,9 @@ AGENT_TOOLS = [
         "function": {
             "name": "get_table_detail",
             "description": (
-                "Get the full column list and row count for a single table. "
+                "Get the full column list, row count and sample rows for one table (table_name) or several tables "
+                "at once (table_names, up to 20 — prefer this batch form when you need schemas of multiple tables). "
+                "Works for workspace CSV/imported tables, derived tables and database tables. "
                 "Use this when get_schema returned only a summary for a table "
                 "(i.e. the database has more than 20 tables) and you need to know "
                 "the exact column names before writing a SQL query."
@@ -112,9 +114,14 @@ AGENT_TOOLS = [
                     "table_name": {
                         "type": "string",
                         "description": "Exact table name as returned by get_schema.",
-                    }
+                    },
+                    "table_names": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": 20,
+                        "description": "Batch alternative to table_name: up to 20 exact table names to fetch in one call.",
+                    },
                 },
-                "required": ["table_name"],
             },
         },
     },
@@ -484,6 +491,48 @@ AGENT_TOOLS = [
                 },
                 "required": ["operation"],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "export_query_result",
+            "description": (
+                "Save all rows of one successful current-turn query_data result directly to the workspace root "
+                "under the exact requested filename (verified on disk, preferred over workspace_write_file for CSV/JSON). "
+                "Use its qr_ result_ref from query_data — even an earlier result_ref remains usable, as its query can be "
+                "re-run for export; no need to rewrite SQL or hand-copy rows. CSV includes headers, JSON is an array of "
+                "records, XLSX is a single sheet. Only requested names, up to 20 MiB. Export early and refine: calling "
+                "it again with the same filename replaces this turn's own earlier export. After exporting, if you run "
+                "new queries that change the answer, re-export with the newer result_ref before finishing. "
+                "Use the returned download_url."
+            ),
+            "parameters": {
+                "type": "object", "additionalProperties": False,
+                "properties": {
+                    "result_ref": {"type": "string", "description": "Exact qr_ reference from query_data, never tr_ or ec_."},
+                    "filename": {"type": "string", "description": "Exact filename from the current file delivery list, including extension."},
+                    "format": {"type": "string", "enum": ["csv", "json", "xlsx"]},
+                    "decimals": {
+                        "type": "integer", "minimum": 0, "maximum": 15,
+                        "description": "Optional fixed decimal places for every non-integer numeric column, e.g. 2 writes 0.50.",
+                    },
+                    "column_decimals": {
+                        "type": "object", "additionalProperties": {"type": "integer", "minimum": 0, "maximum": 15},
+                        "description": "Optional {column: places} for numeric columns; overrides decimals. "
+                                       "For row-specific precision, format values as text in SQL instead.",
+                    },
+                },
+                "required": ["result_ref", "filename"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "verify_deliverables",
+            "description": "Recheck requested CSV, JSON, XLSX and TXT files actually written this turn. Returns verified, missing and invalid filenames (plus stale_after_newer_query if newer query results arrived after an export); does not validate business accuracy.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
         },
     },
     {
@@ -925,9 +974,9 @@ HOOKS_AUTOMATION_TOOL_SCHEMAS = [
         "function": {
             "name": "browse_webpage",
             "description": (
-                "Read a public HTTP(S) webpage and return bounded text for configuration tasks. "
-                "Use this when the user sends a URL/link/API documentation/webhook documentation "
-                "and asks you to configure something from it. Local/private network URLs are blocked. "
+                "Read a public HTTP(S) page. For research, inspect its bounded text, table count "
+                "and actual attachment links before selecting a data source. Never invent download URLs. "
+                "Local/private network URLs are blocked. "
                 "For Hooks auto-configuration, first call browse_webpage on the user's link, then "
                 "derive a minimal Hooks JSON config, then call configure_hooks."
             ),
@@ -1102,7 +1151,7 @@ BROWSER_TOOL_SCHEMAS = [
             "name": "browser_extract",
             "description": (
                 "Extract visible text from the current browser page. "
-                "Returns the page title, URL, and body text (truncated)."
+                "Returns title, URL, download links and bounded visible text, not an imported table."
             ),
             "parameters": {
                 "type": "object",
@@ -1147,26 +1196,39 @@ BROWSER_TOOL_SCHEMAS = [
 AGENT_TOOLS.extend(BROWSER_TOOL_SCHEMAS)
 
 
+_TABLE_SELECTION = {
+    "preview_only": {"type": "boolean", "description": "Inspect columns and sample rows without registering a source."},
+    "table_name": {"type": "string", "description": "Exact name from the latest preview to import just that table, without re-downloading."},
+}
+
 TABLE_INGEST_TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
             "name": "fetch_table",
             "description": (
-                "Fetch a public http/https URL (HTML page, JSON endpoint, CSV file "
-                "or PDF document) and register every usable table it contains as "
-                "a new queryable data source in ONE step. After registration the "
-                "tables are immediately available to get_schema, query_data and "
-                "the chart/analysis tools. For JavaScript-rendered pages (tables "
-                "missing or empty) use browser_navigate first and then "
-                "browser_extract_tables instead."
+                "Fetch public HTML, JSON, CSV, XLSX or PDF tables, or import a real mcp:// "
+                "preview using the exact returned source handle and table_name. A user-supplied URL "
+                "can be imported directly. For discovered URLs, first preview the tables, "
+                "then repeat with the same URL and exact table_name to import from that "
+                "snapshot. Only registered=true enables analysis. For JS pages use "
+                "browser_navigate then browser_extract_tables."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "url": {
                         "type": "string",
-                        "description": "Absolute http:// or https:// URL of the page/file.",
+                        "description": "Public HTTP(S) page/file or exact mcp:// snapshot handle returned this turn.",
+                    },
+                    **_TABLE_SELECTION,
+                    "evidence_rows": {
+                        "type": "array", "maxItems": 30,
+                        "description": "Only for MCP prose. Provide exact quotes and verbatim field strings to preview, never inferred numbers. Omit for import.",
+                        "items": {"type": "object", "properties": {
+                            "quote": {"type": "string", "maxLength": 500},
+                            "values": {"type": "object", "additionalProperties": {"type": "string"}},
+                        }, "required": ["quote", "values"]},
                     },
                     "source_name": {
                         "type": "string",
@@ -1188,15 +1250,14 @@ TABLE_INGEST_TOOL_SCHEMAS = [
         "function": {
             "name": "browser_extract_tables",
             "description": (
-                "Extract every <table> element from the CURRENT page in the "
-                "visible browser and register them as a new queryable data "
-                "source in ONE step. Use for JavaScript-rendered pages after "
-                "browser_navigate (or browser_search + browser_click) has the "
-                "target table on screen."
+                "Read rendered tables from the current visible page after browser_navigate. "
+                "Use preview_only=true to inspect, then repeat with an exact table_name "
+                "to register from the latest preview. Only registered=true indicates import."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
+                    **_TABLE_SELECTION,
                     "source_name": {
                         "type": "string",
                         "description": "Optional display name for the new data source.",

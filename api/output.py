@@ -122,6 +122,36 @@ def download_export(filename: str):
     return send_file(filepath, as_attachment=True, download_name=filename)
 
 
+@bp.get("/api/output/query/<sid>/<artifact_id>")
+@require_session_ownership
+def download_query_export(sid: str, artifact_id: str):
+    """A live session receipt, not a path supplied by a download client, authorizes the file."""
+    from io import BytesIO
+    from pathlib import PurePosixPath
+    from agent.query_delivery import read_export_receipt
+    from agent.tools.workspace import WorkspaceToolService
+    from .state import session_manager
+
+    session = session_manager.get(sid)
+    if session is None or not re.fullmatch(r'qe_[a-f0-9]{32}', artifact_id):
+        abort(404)
+    receipt = next((item for item in session.recent_artifacts
+                    if isinstance(item, dict) and item.get('type') == 'file'
+                    and item.get('artifact_id') == artifact_id and item.get('session_id') == sid
+                    and item.get('url') == request.path), None)
+    if not receipt:
+        abort(404)
+    try:
+        content = read_export_receipt(WorkspaceToolService(sid), receipt)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        abort(404)
+    response = send_file(BytesIO(content), as_attachment=True,
+                         download_name=PurePosixPath(receipt['name']).name)
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
 @bp.get("/api/session/<sid>/tool-results/<artifact_id>")
 @require_session_ownership
 def read_tool_result(sid: str, artifact_id: str):

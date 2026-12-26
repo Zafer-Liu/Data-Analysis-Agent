@@ -348,7 +348,7 @@ def _check_single_path(path_str: str, norm_roots: List[Path]) -> Optional[str]:
     return None
 
 
-def _validate_sql_ast_body(statements, exp, allowed_roots: List[Path], *, dialect: str) -> Optional[str]:
+def _validate_sql_ast_body(statements, exp, allowed_roots: List[Path], *, dialect: str, allow_metadata: bool = False) -> Optional[str]:
     """Run AST-level checks on already-parsed sqlglot statements.
 
     Returns an error string if the SQL is disallowed, else None. Split out of
@@ -375,6 +375,8 @@ def _validate_sql_ast_body(statements, exp, allowed_roots: List[Path], *, dialec
     # ── Top-level statement type ───────────────────────────────────────────────
     if isinstance(stmt, exp.Query):
         pass  # read-only: SELECT / WITH / UNION / CTE
+    elif allow_metadata and isinstance(stmt, (exp.Describe, exp.Show)):
+        pass  # read-only metadata inspection on query_data; bound to registered tables on execute
     elif isinstance(stmt, exp.Create):
         kind = str(stmt.args.get("kind") or "").upper()
         if kind not in ("TABLE", "VIEW"):
@@ -447,7 +449,8 @@ def _validate_sql_ast(sql: str, allowed_roots: Optional[List[Path]] = None) -> O
 
 
 def validate_sql_structured(
-    sql: str, allowed_roots: Optional[List[Path]] = None, *, dialect: str = "duckdb", strict: bool = False
+    sql: str, allowed_roots: Optional[List[Path]] = None, *, dialect: str = "duckdb", strict: bool = False,
+    allow_metadata: bool = False,
 ) -> SqlValidationResult:
     """AST-level SQL validation with a structured three-state outcome.
 
@@ -479,6 +482,12 @@ def validate_sql_structured(
         )
 
     # ── Parse ──────────────────────────────────────────────────────────────────
+    if allow_metadata:
+        try:
+            from data.sources.dataset import normalize_metadata_sql
+            sql = normalize_metadata_sql(sql)
+        except Exception:
+            pass
     try:
         if dialect not in {"duckdb", "trino", "hive", "spark"}:
             return SqlValidationResult("failed", "Unsupported SQL target dialect", code=SQLG_PARSE_FAILED)
@@ -506,7 +515,7 @@ def validate_sql_structured(
     if dialect != "duckdb" and allowed_roots is None:
         allowed_roots = _default_allowed_roots()
 
-    err = _validate_sql_ast_body(statements, exp, allowed_roots or [], dialect=dialect)
+    err = _validate_sql_ast_body(statements, exp, allowed_roots or [], dialect=dialect, allow_metadata=allow_metadata)
     if err:
         return SqlValidationResult("failed", err, used_heuristic=False)
     return SqlValidationResult("passed", "", used_heuristic=False)
@@ -616,7 +625,10 @@ def validate_tool_args(
         sql = (args.get("sql") or "").strip()
         if not sql:
             return f"'{name}' requires a non-empty 'sql' argument."
-        validation = validate_sql_structured(sql, allowed_roots=allowed_roots, dialect=sql_dialect, strict=True)
+        validation = validate_sql_structured(
+            sql, allowed_roots=allowed_roots, dialect=sql_dialect, strict=True,
+            allow_metadata=(name == "query_data"),
+        )
         if validation.status == "failed":
             return f"'{name}' SQL validation failed: {validation.message}"
 

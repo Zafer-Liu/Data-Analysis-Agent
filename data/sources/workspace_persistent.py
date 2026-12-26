@@ -16,7 +16,10 @@ import pandas as pd
 
 from .base import DataSource
 from ._utils import _clean_identifier, _list_tables, _new_conn, _table_schema_str, _preview_table_dict, _query, is_write_sql
-from .dataset import quote_identifier, snapshot_scan_sql, validate_snapshot_query, validate_snapshot_precision, query_batch_rows
+from .dataset import (
+    is_metadata_sql, quote_identifier, snapshot_scan_sql, validate_snapshot_metadata_query,
+    validate_snapshot_query, validate_snapshot_precision, query_batch_rows,
+)
 from data.dataset_manifest import DatasetHandle, validate_manifest
 from data.import_schema import ImportFailure
 from data.workspace_db_owner import WorkspaceDBOwner
@@ -286,9 +289,73 @@ class WorkspacePersistentSource(DataSource):
             conn = self._active_conn()
             return '\n\n'.join(_table_schema_str(conn, t, conn.execute(f'SELECT COUNT(*) FROM {quote_identifier(t)}').fetchone()[0]) for t in self.list_tables())
 
+    def get_table_detail(self, table_name: str) -> str:
+        """Full column list, row count and two sample rows for a workspace table."""
+        wanted = str(table_name or '').strip()
+        with self._shadow_lock:
+            tables = self.list_tables()
+            actual = next((t for t in tables if t == wanted), None) or next(
+                (t for t in tables if t.casefold() == wanted.casefold()), None)
+            if actual is None:
+                return f"Table '{table_name}' not found in workspace. Available tables: " + ', '.join(tables[:50])
+            conn = self._active_conn()
+            desc = conn.execute(f'DESCRIBE {quote_identifier(actual)}').fetchall()
+            row_count = int(conn.execute(f'SELECT COUNT(*) FROM {quote_identifier(actual)}').fetchone()[0])
+            lines = [f"Table: {actual}  ({row_count} rows)"]
+            lines.extend(f"  {r[0]}  {r[1]}" for r in desc)
+            if row_count > 0:
+                sample = conn.execute(f'SELECT * FROM {quote_identifier(actual)} LIMIT 2').fetchall()
+                if sample:
+                    shown_cols = [str(r[0]) for r in desc[:30]]
+                    lines.append('  -- sample data (first 2 rows, first 30 columns) --')
+                    lines.append('  ' + ' | '.join(shown_cols))
+                    for row in sample:
+                        lines.append('  ' + ' | '.join(str(v)[:80] for v in row[:30]))
+            return '\n'.join(lines)
+
+    def _bound_shadow_query(self, conn):
+        """Keep an in-memory shadow query inside the memory actually available.
+
+        The shadow connection starts with DuckDB's default limit (a share of host
+        RAM), which in a container is far above the container's own limit.
+        """
+        from infrastructure.resource_budget import query_memory_settings
+        memory_limit, temp_limit = query_memory_settings(1 << 30, 8 << 30)
+        try:
+            conn.execute('SET memory_limit=?', [f'{memory_limit}B'])
+            conn.execute('SET max_temp_directory_size=?', [f'{temp_limit}B'])
+        except Exception:
+            pass  # an engine without these settings keeps its previous behavior
+
     def execute_query(self, sql):
         try:
             with self._shadow_lock:
+                if is_metadata_sql(sql):
+                    meta_sql = validate_snapshot_metadata_query(sql, self.list_tables())
+                    conn = self._active_conn()
+                    if conn is self._conn:
+                        result = conn.execute(meta_sql)
+                        frame = pd.DataFrame(list(result.rows), columns=list(result.columns))
+                    else:
+                        import pyarrow as pa
+                        self._bound_shadow_query(conn)
+                        reader = conn.execute(meta_sql).to_arrow_reader(batch_size=1024)
+                        batches, rows, size = [], 0, 0
+                        try:
+                            schema = reader.schema
+                            for batch in reader:
+                                rows += batch.num_rows
+                                size += batch.nbytes
+                                if rows > 100000 or size > 64 << 20:
+                                    raise ValueError('Workspace metadata result exceeds bounded limit')
+                                batches.append(batch)
+                        finally:
+                            reader.close()
+                        table = pa.Table.from_batches(batches, schema=schema) if batches else pa.Table.from_batches([], schema=schema)
+                        frame = table.to_pandas(types_mapper=pd.ArrowDtype)
+                    if meta_sql.upper().startswith('SHOW TABLES') and not frame.empty:
+                        frame = frame[~frame.iloc[:, 0].astype(str).str.startswith('_baa_')].reset_index(drop=True)
+                    return frame, ''
                 conn = self.writable_conn() if is_write_sql(sql) else self._active_conn()
                 if conn is self._conn:
                     import pyarrow as pa
@@ -297,6 +364,7 @@ class WorkspacePersistentSource(DataSource):
                     batches = list(self.execute_query_batches(sql, budget=limits))
                     return pa.Table.from_batches(batches, schema=self._result_schema).to_pandas(types_mapper=pd.ArrowDtype), ''
                 import pyarrow as pa
+                self._bound_shadow_query(conn)
                 reader = conn.execute(sql).to_arrow_reader(batch_size=1024)
                 batches, rows, size = [], 0, 0
                 try:
@@ -320,7 +388,9 @@ class WorkspacePersistentSource(DataSource):
         from contextlib import ExitStack
         from data.dataset_snapshot import check_cancel
         from data.dataset_manifest import PinnedSnapshot
-        from infrastructure.resource_budget import BudgetSpec, BudgetExceeded, ResourceCoordinator
+        from infrastructure.resource_budget import (
+            BudgetSpec, BudgetExceeded, ResourceCoordinator, query_memory_settings,
+        )
         limits = BudgetSpec.from_dict(budget)
         # The owner connection reads trusted manifest views. Never run user SQL
         # there without binding it to the registered tables first.
@@ -329,6 +399,7 @@ class WorkspacePersistentSource(DataSource):
             if self._shadow_conn is not None:
                 # Shadow creation is restricted to small inputs; result bounds
                 # still apply when a SELECT expands it with joins.
+                self._bound_shadow_query(self._shadow_conn)
                 reader = self._shadow_conn.execute(sql).to_arrow_reader(batch_size=1024)
                 rows = size = 0
                 try:
@@ -386,9 +457,11 @@ class WorkspacePersistentSource(DataSource):
                         previous = conn.execute("SELECT current_setting('memory_limit'),current_setting('threads'),current_setting('max_temp_directory_size')").fetchone()
                         reader = None
                         try:
-                            conn.execute('SET memory_limit=?', [f'{min(limits.duckdb_memory_bytes, 1 << 30)}B'])
+                            memory_limit, temp_limit = query_memory_settings(
+                                min(limits.duckdb_memory_bytes, 1 << 30), min(limits.temp_bytes, 8 << 30))
+                            conn.execute('SET memory_limit=?', [f'{memory_limit}B'])
                             conn.execute('SET threads=?', [min(limits.threads, 4)])
-                            conn.execute('SET max_temp_directory_size=?', [f'{min(limits.temp_bytes, 8 << 30)}B'])
+                            conn.execute('SET max_temp_directory_size=?', [f'{temp_limit}B'])
                             cursor = conn.execute(sql)
                             reader = cursor.to_arrow_reader(batch_size=query_batch_rows(cursor, tree, table_metadata, limits, ceiling=1024))
                             send('schema', reader.schema)

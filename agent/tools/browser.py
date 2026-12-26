@@ -13,6 +13,7 @@ appear.
 from __future__ import annotations
 
 import atexit
+import base64
 import os
 import json
 import logging
@@ -20,6 +21,9 @@ import queue
 import threading
 import time
 import urllib.parse
+
+from infrastructure.public_web import public_link, validate_public_url
+from .web import candidate_links
 
 log = logging.getLogger(__name__)
 
@@ -29,11 +33,44 @@ _SEARCH_URLS = {
     "baidu": "https://www.baidu.com/s?wd={}",
 }
 _RESULT_SELECTORS = {
-    "google": "div.g div.yuRUbf > a",
+    "google": "div.yuRUbf > a, #search a:has(h3)",
     "bing": "li.b_algo h2 > a",
     "baidu": "div.result.c-container h3.t > a, div.result-op h3 > a",
 }
-_SKIP_HREF_PREFIXES = ("javascript:", "#", "mailto:")
+
+
+def _search_result_url(base: str, href: str) -> str:
+    """Use the actual publisher URL carried in a Bing result, not its tracking URL."""
+    url = public_link(base, href)
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.path == '/ck/a' and parsed.hostname in {'www.bing.com', 'cn.bing.com', 'bing.com'}:
+        value = urllib.parse.parse_qs(parsed.query).get('u', [''])[0]
+        if value.startswith('a1'):
+            try:
+                data = value[2:]
+                decoded = base64.b64decode(data + '=' * (-len(data) % 4), altchars=b'-_', validate=True)
+                return public_link('', decoded.decode('utf-8'))
+            except ValueError:
+                return ''
+    return url
+
+
+def _public_page(browser):
+    page = browser.new_page(service_workers="block")
+    page.set_default_timeout(30000)
+
+    def guard(route):
+        try:
+            validate_public_url(route.request.url)
+        except ValueError:
+            route.abort("blockedbyclient")
+            return
+        route.continue_()
+
+    page.route("**/*", guard)
+    return page
+
+
 _IDLE_TIMEOUT = 300  # 5 minutes
 
 # ── Verification (CAPTCHA / bot-check) detection ───────────────────────────
@@ -121,12 +158,14 @@ _EXTRACT_TABLES_JS = """() => {
             const cells = Array.from(tr.querySelectorAll('th,td'))
                 .map(c => (c.innerText || '').trim());
             if (cells.some(c => c !== '')) rows.push(cells);
+            if (rows.length > MAX_ROWS + 1) break;
         }
         if (rows.length < 2) continue;
         let width = 0;
         for (const r of rows) width = Math.max(width, r.length);
         if (width < 2) continue;
-        if (rows.length > MAX_ROWS) rows.length = MAX_ROWS;
+        const truncated = rows.length > MAX_ROWS + 1;
+        if (truncated) rows.length = MAX_ROWS + 1;
         let label = (t.caption && t.caption.innerText || '').trim();
         if (!label) label = (t.getAttribute('aria-label') || '').trim();
         if (!label) {
@@ -138,7 +177,7 @@ _EXTRACT_TABLES_JS = """() => {
                 }
             }
         }
-        out.push({name: label, rows: rows});
+        out.push({name: label, rows: rows, truncated});
     }
     return out;
 }"""
@@ -165,25 +204,20 @@ class BrowserService:
         self._thread_lock = threading.Lock()
 
     def _send(self, name: str, **params) -> dict:
-        self._ensure_thread()
         cmd = _Cmd(name, params)
-        self._cmd_q.put(cmd)
+        # Publish the command under the same lock used to drain a failed startup.
+        with self._thread_lock:
+            if not self._started:
+                self._thread = threading.Thread(
+                    target=self._run, name="browser-service", daemon=True)
+                self._thread.start()
+                self._started = True
+                atexit.register(self._shutdown)
+            self._cmd_q.put(cmd)
         try:
             return cmd.reply.get(timeout=300)
         except queue.Empty:
             return {"error": "browser command timed out (300s)"}
-
-    def _ensure_thread(self) -> None:
-        if self._started:
-            return
-        with self._thread_lock:
-            if self._started:
-                return
-            self._thread = threading.Thread(
-                target=self._run, name="browser-service", daemon=True)
-            self._thread.start()
-            self._started = True
-            atexit.register(self._shutdown)
 
     def _shutdown(self) -> None:
         if not self._started:
@@ -234,9 +268,8 @@ class BrowserService:
     # -- browser thread -----------------------------------------------------
 
     def _run(self) -> None:
-        from playwright.sync_api import sync_playwright
-
         pw = browser = page = None
+        failure = "Browser closed before the command could run"
         last_active = time.monotonic()
 
         def _cleanup():
@@ -251,10 +284,16 @@ class BrowserService:
             page = browser = pw = None
 
         try:
+            from playwright.sync_api import sync_playwright
+
             pw = sync_playwright().start()
-            browser = pw.chromium.launch(headless=False)
-            page = browser.new_page()
-            page.set_default_timeout(30000)
+            # Use a fresh Edge profile on Windows if the pinned Chromium build is absent.
+            # Do not select arbitrary executables from other Playwright revisions.
+            if os.name == "nt" and not os.path.isfile(pw.chromium.executable_path):
+                browser = pw.chromium.launch(channel="msedge", headless=False)
+            else:
+                browser = pw.chromium.launch(headless=False)
+            page = _public_page(browser)
 
             while True:
                 if time.monotonic() - last_active >= _IDLE_TIMEOUT:
@@ -285,18 +324,26 @@ class BrowserService:
                         log.exception("browser %s failed", cmd.name)
                         result = {"error": str(exc)}
                         if "Target page" in str(exc) or "closed" in str(exc):
-                            page = browser.new_page()
-                            page.set_default_timeout(30000)
+                            page = _public_page(browser)
                 else:
                     result = {"error": f"unknown command: {cmd.name}"}
                 cmd.reply.put(result)
                 if cmd.name == "close":
                     break
-        except Exception:
+        except Exception as exc:
+            failure = f"Browser unavailable ({type(exc).__name__}); check Playwright and Chromium installation"
             log.exception("browser thread crashed")
         finally:
+            with self._thread_lock:
+                self._started = False
+                while True:
+                    try:
+                        pending = self._cmd_q.get_nowait()
+                    except queue.Empty:
+                        break
+                    if pending is not None:
+                        pending.reply.put({"error": failure})
             _cleanup()
-            self._started = False
 
     # -- command handlers ---------------------------------------------------
 
@@ -319,20 +366,23 @@ class BrowserService:
     @staticmethod
     def _extract_search_results(page, engine: str, query: str) -> dict:
         links = page.query_selector_all(_RESULT_SELECTORS[engine])
-        results = []
-        for el in links[:10]:
-            href = el.get_attribute("href") or ""
-            if not href or href.startswith(_SKIP_HREF_PREFIXES):
+        results, seen = [], set()
+        for el in links[:30]:
+            href = _search_result_url(page.url, el.get_attribute("href"))
+            if not href or href in seen:
                 continue
             title = el.inner_text().strip()
             if title:
+                seen.add(href)
                 results.append({"title": title[:200], "url": href})
+                if len(results) == 10:
+                    break
         return {"engine": engine, "query": query, "results": results,
                 "count": len(results), "page_url": page.url}
 
     @staticmethod
     def _do_navigate(page, *, url: str) -> dict:
-        page.goto(url, wait_until="domcontentloaded")
+        page.goto(validate_public_url(url), wait_until="domcontentloaded")
         try:
             page.wait_for_load_state("networkidle", timeout=5000)
         except Exception:
@@ -367,8 +417,11 @@ class BrowserService:
         text = page.inner_text("body")
         if len(text) > max_chars:
             text = text[:max_chars] + "\n...[truncated]"
+        anchors = page.eval_on_selector_all(
+            "a[href]", "els => els.slice(0, 2000).map(a => [(a.innerText || a.title || '').slice(0, 140), a.href])",
+        )
         return {"title": page.title(), "url": page.url,
-                "text": text, "length": len(text)}
+                "links": candidate_links(page.url, anchors), "text": text, "length": len(text)}
 
     @staticmethod
     def _do_extract_tables(page, **_kw) -> dict:
@@ -403,7 +456,9 @@ class BrowserService:
             return {"title": page.title(), "url": page.url}
         if tool_name == "browser_extract_tables":
             return BrowserService._do_extract_tables(page)
-        # For click/fill/extract the page is already in the right state
+        if tool_name == "browser_extract":
+            return BrowserService._do_extract(page, max_chars=params.get("max_chars", 8000))
+        # For click/fill the page is already in the right state
         # — just extract body text as a best-effort fallback.
         try:
             text = page.inner_text("body")[:8000]

@@ -48,6 +48,60 @@ def _quote_ident(name: str) -> str:
     return '"' + str(name).replace('"', '""') + '"'
 
 
+def _uses_merged_analysis_table(sql: str, merged) -> bool:
+    """Resolve actual unqualified relations, not CTE names, aliases or data literals."""
+    names = getattr(merged, 'analysis_table_names', ())
+    if not names:
+        return False
+    folded = sql.casefold()
+    candidates = {name.casefold() for name in names if name.casefold() in folded}
+    if not candidates:
+        return False
+
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
+    from sqlglot.optimizer.scope import traverse_scope
+
+    try:
+        tree = sqlglot.parse_one(sql, read='duckdb', error_level=sqlglot.ErrorLevel.RAISE)
+        normalize_identifiers(tree, dialect='duckdb')
+        return any(
+            isinstance(table, exp.Table) and isinstance(table.this, exp.Identifier)
+            and not table.db and not table.catalog and table.name.casefold() in candidates
+            for scope in traverse_scope(tree) for table in scope.sources.values()
+        )
+    except sqlglot.errors.SqlglotError:
+        # Non-DuckDB statements keep the original source's dialect and validation.
+        return False
+
+
+_ANALYSIS_MEMORY_FACTOR = 6  # copies made while encoding, splitting and fitting an input frame
+
+
+def _check_analysis_memory(df) -> None:
+    """Fail with guidance before an oversized input frame can get the process killed."""
+    try:
+        from infrastructure.resource_budget import available_memory_bytes
+        need = int(df.memory_usage(index=True, deep=True).sum()) * _ANALYSIS_MEMORY_FACTOR
+        budget = int(available_memory_bytes() * 0.7)
+    except Exception:
+        return
+    if need > budget:
+        rows = int(float(f"{max(0, int(len(df) * budget / need)):.2g}"))
+        raise MemoryError(
+            f"Input too large for the available memory (needs about {need / 2**30:.1f} GiB, "
+            f"{budget / 2**30:.1f} GiB available). Sample or aggregate in SQL first, "
+            f"e.g. ORDER BY random() LIMIT {rows}."
+        )
+
+
+def _analysis_error(exc: Exception) -> str:
+    if isinstance(exc, MemoryError):
+        return f"Analysis error: {str(exc) or 'out of memory. Sample or aggregate the input in SQL and retry.'}"
+    return f"Analysis error: {exc}"
+
+
 def _execute_analysis(
     analysis_name: str,
     df,
@@ -64,6 +118,7 @@ def _execute_analysis(
     run_fn = entry.get("run")
     if run_fn is None:
         raise RuntimeError(f"Analysis module '{analysis_name}' failed to load.")
+    _check_analysis_memory(df)
     kwargs = {
         "df": df,
         "target_column": target_column,
@@ -555,29 +610,131 @@ class DataToolsMixin:
                 schema = select_relevant_schema(schema, question)
             self._schema_cache = schema
             self._schema_cache_question = question
+        # The session schema describes the input sources. Derived tables belong
+        # to the current merged connection and can be replaced between calls.
+        merged = getattr(self, '_merged_source', None)
+        if getattr(merged, 'analysis_table_names', ()):
+            derived = merged.get_analysis_schema()
+            if derived:
+                return f'{self._schema_cache}\n\n=== Merged analysis tables (use without srcN__ prefix) ===\n{derived}'
         return self._schema_cache
 
-    def _tool_get_table_detail(self, table_name: str) -> str:
-        """Return full column list + row count for a single table (SQL databases)."""
-        # Try each active source until one knows the table
-        for src in getattr(self, "_all_sources", [self.data_source]):
-            if src is None:
-                continue
-            fn = getattr(src, "get_table_detail", None)
-            if fn is None:
-                continue
+    def _tool_get_table_detail(self, table_name: str = "", table_names: list | None = None) -> str:
+        """Return full column list, row count and sample rows for one or several tables."""
+        if isinstance(table_names, (list, tuple)):
+            requested = [str(n).strip() for n in table_names if str(n or "").strip()][:20]
+        else:
+            requested = []
+        single = str(table_name or "").strip()
+        if not requested and single:
+            requested = [single]
+        if not requested:
+            return "Provide table_name (string) or a non-empty table_names array (up to 20 names)."
+
+        sources = []
+        for src in (getattr(self, "_all_sources", None) or ([self.data_source] if self.data_source is not None else [])):
+            if src is not None and not any(src is seen for seen in sources):
+                sources.append(src)
+
+        def _detail_for(name: str) -> str:
+            merged = getattr(self, '_merged_source', None)
+            if getattr(merged, 'analysis_table_names', ()):
+                try:
+                    detail = merged.get_analysis_schema(name)
+                    if detail:
+                        return detail
+                except Exception:
+                    pass
+            known_tables: list[str] = []
+            for src in sources:
+                try:
+                    tables = [str(t) for t in src.list_tables()]
+                except Exception:
+                    tables = []
+                known_tables.extend(t for t in tables if t not in known_tables)
+                actual = next((t for t in tables if t == name), None) or next(
+                    (t for t in tables if t.casefold() == name.casefold()), None)
+                if actual is None:
+                    continue
+                fn = getattr(src, "get_table_detail", None)
+                if callable(fn):
+                    return str(fn(actual))
+                quoted = '"' + actual.replace('"', '""') + '"'
+                schema_fn = getattr(src, "get_table_schema", None)
+                lines = []
+                if callable(schema_fn):
+                    try:
+                        info = schema_fn(actual) or {}
+                    except Exception:
+                        info = {}
+                    if info.get("schema_available"):
+                        fields = info.get("fields") or []
+                        cols = info.get("columns") or []
+                        rows_txt = f"  ({info['total_rows']} rows)" if info.get("total_rows") is not None else ""
+                        lines = [f"Table: {actual}{rows_txt}"]
+                        for i, col in enumerate(cols):
+                            ctype = fields[i].get("type", "") if i < len(fields) and isinstance(fields[i], dict) else ""
+                            lines.append(f"  {col}  {ctype}".rstrip())
+                if not lines:
+                    frame, err = src.execute_query(f"SELECT * FROM {quoted} LIMIT 2")
+                    if not err and frame is not None:
+                        lines = [f"Table: {actual}"] + [f"  {c}  {t}" for c, t in zip(frame.columns, frame.dtypes)]
+                if lines:
+                    try:
+                        sample, serr = src.execute_query(f"SELECT * FROM {quoted} LIMIT 2")
+                        if not serr and sample is not None and not sample.empty:
+                            lines.append("  -- sample data (first 2 rows) --")
+                            for row in sample.itertuples(index=False, name=None):
+                                lines.append("  " + " | ".join(str(v)[:80] for v in row[:30]))
+                    except Exception:
+                        pass
+                    return "\n".join(lines)
+            avail = ", ".join(known_tables[:40])
+            suffix = f" Available tables: {avail}" if avail else " Use get_schema to list registered tables."
+            return f"Table '{name}' not found in any connected data source.{suffix}"
+
+        return "\n\n---\n\n".join(_detail_for(name) for name in requested)
+
+    @staticmethod
+    def _query_error_text(sql: str, error: str, src) -> str:
+        text = f"SQL Error: {error}"
+        if not error:
+            return text
+        lower = str(error).lower()
+        if "unknown snapshot table:" in lower or "no such table" in lower or ("does not exist" in lower and "table" in lower):
+            tables = []
             try:
-                tables = src.list_tables()
+                tables = [str(t) for t in src.list_tables()]
             except Exception:
-                tables = []
-            if table_name in tables:
-                return fn(table_name)
-        # Fallback: try primary source regardless
-        if self.data_source:
-            fn = getattr(self.data_source, "get_table_detail", None)
-            if fn:
-                return fn(table_name)
-        return f"Table '{table_name}' not found in any connected data source."
+                pass
+            import difflib
+            m = re.search(r"unknown snapshot table:\s*([^\s,]+)", lower)
+            needle = m.group(1).strip('`"') if m else ""
+            close = difflib.get_close_matches(needle, tables, n=4, cutoff=0.4) if needle else []
+            if close:
+                text += "\nHint: similar registered tables: " + ", ".join(close)
+            elif tables:
+                text += "\nHint: check exact table names via get_table_detail(table_names=[...]) (sample): " + ", ".join(tables[:12])
+            else:
+                text += "\nHint: run get_schema to list registered tables."
+        elif "unsafe_sql:" in lower:
+            text += ("\nHint: file scans, external catalogs and admin statements are disabled; query imported tables "
+                     "(main.<table> is allowed). Use CAST(x AS DATE) or INTERVAL arithmetic for dates.")
+        elif "exceeds bounded" in lower or "result_too_large" in lower:
+            text += ("\nHint: full result is large. Aggregate/filter to the exact requested grain and export directly "
+                     "with export_query_result; do not export a LIMIT preview.")
+        elif "does not exist" in lower and ("scalar function" in lower or "function" in lower):
+            dialect_fixes = {
+                "to_date": "CAST(col AS DATE) or strptime(col, '%Y-%m-%d')::DATE",
+                "str_to_date": "strptime(col, fmt)::DATE",
+                "date_sub": "d - INTERVAL 30 DAY (adjust unit/number)",
+                "dateadd": "d + INTERVAL 30 DAY (adjust unit/number)",
+            }
+            m = re.search(r"name\s+([a-zA-Z_][\w]*)\s+does not exist", error)
+            fname = m.group(1).casefold() if m else ""
+            if fname in dialect_fixes:
+                text += f"\nHint: DuckDB does not use {fname}(); write it as {dialect_fixes[fname]} instead."
+        return text
 
     @staticmethod
     def _strip_src_prefix(sql: str, src_index: int) -> str:
@@ -605,16 +762,16 @@ class DataToolsMixin:
 
         Routing priority
         ----------------
-        1. **Cross-source SQL** (SQL contains ``src{N}__`` prefixes from two or
-           more distinct source indices) → execute on ``_merged_source`` as-is.
-           The merged connection already has all tables registered with prefixes.
-        2. **Single-source prefixed SQL** (all ``src{N}__`` prefixes point to the
-           same index N) → strip prefix, execute on ``sources[N-1]`` directly.
-        3. **Bare table names** (no prefix) → heuristic match against each
-           source's table list; first match wins.  Falls back to primary source.
+        1. Validate semantic bindings and explicit source indices first.
+        2. Multiple source indices or a reference to a merged analysis table
+           require the merged connection. Keep any source prefixes intact.
+        3. Otherwise strip a single source prefix, or select the first matching
+           input source for bare names, falling back to the primary source.
 
         Returns a (DataSource, sql) tuple.  Callers must use the returned *sql*.
         """
+        from data.sources.dataset import normalize_metadata_sql
+        sql = normalize_metadata_sql(sql)
         semantic_error = self._semantic_query_error()
         if semantic_error:
             raise DataSourceRoutingError(semantic_error)
@@ -624,8 +781,8 @@ class DataToolsMixin:
 
         prefix_hits = re.findall(r'\bsrc(\d+)__', _routing_sql(sql), re.IGNORECASE)
         semantic_source = self._semantic_source_for_query(sql, sources)
-        if prefix_hits:
-            unique_indices = {int(index) for index in prefix_hits}
+        unique_indices = {int(index) for index in prefix_hits}
+        if unique_indices:
             unavailable = sorted(
                 index for index in unique_indices
                 if index < 1 or index > len(sources) or sources[index - 1] is None
@@ -636,15 +793,20 @@ class DataToolsMixin:
                 raise DataSourceRoutingError(translate(
                     f"所选数据源不可用：{names}。", f"Selected data source is unavailable: {names}.",
                 ))
-            if len(unique_indices) > 1:
-                merged = getattr(self, "_merged_source", None)
-                if merged is None:
-                    translate = getattr(self, "_tt", lambda _zh, en: en)
-                    raise DataSourceRoutingError(translate(
-                        "跨源查询尚未就绪，请重新连接所选数据源。",
-                        "Cross-source query is unavailable. Reconnect the selected data sources.",
-                    ))
-                return merged, sql
+        elif semantic_source is not None:
+            return semantic_source, sql
+
+        merged = getattr(self, '_merged_source', None)
+        if len(unique_indices) > 1 or (semantic_source is None and _uses_merged_analysis_table(sql, merged)):
+            if merged is None:
+                translate = getattr(self, "_tt", lambda _zh, en: en)
+                raise DataSourceRoutingError(translate(
+                    "跨源查询尚未就绪，请重新连接所选数据源。",
+                    "Cross-source query is unavailable. Reconnect the selected data sources.",
+                ))
+            return merged, sql
+
+        if unique_indices:
             index = next(iter(unique_indices))
             source = sources[index - 1]
             rewritten = self._strip_src_prefix(sql, index)
@@ -683,8 +845,6 @@ class DataToolsMixin:
                     rewritten = tree.sql(dialect=dialect)
             return source, rewritten
 
-        if semantic_source is not None:
-            return semantic_source, sql
         # Preserve the existing bare-name selection for queries with no source
         # selection. Explicit prefixes must never fall back to another source.
         referenced = None
@@ -746,7 +906,11 @@ class DataToolsMixin:
         df, error = src.execute_query(rewritten_sql)
         non_fallback = any(marker in str(error).lower() for marker in (
             "budget_exceeded", "permission", "unauthorized", "forbidden", "query_canceled", "snapshot", "schema_drift"))
-        if error and not non_fallback and semantic_selection is None and not re.search(r'\bsrc\d+__', _routing_sql(sql), re.IGNORECASE):
+        # A derived table lives only in this connection. Do not retry its SQL
+        # against a same-named input table (or send it to a remote connector).
+        if (error and not non_fallback and semantic_selection is None
+                and src is not getattr(self, '_merged_source', None)
+                and not re.search(r'\bsrc\d+__', _routing_sql(sql), re.IGNORECASE)):
             for alternative in getattr(self, "_all_sources", None) or []:
                 if alternative is None or alternative is src:
                     continue
@@ -778,13 +942,29 @@ class DataToolsMixin:
             if t not in seen:
                 seen.add(t)
                 clean_tables.append(t)
-        return [{
+        refs = [{
             "type": "数据查询",
             "title": ", ".join(clean_tables[:6]) or "SQL 查询",
             "source": source_name,
             "snippet": " ".join((sql or "").split())[:320],
             "rows": row_count,
         }]
+        if src is not None and src is getattr(self, '_merged_source', None):
+            used = {int(n) for n in re.findall(r'\bsrc(\d+)__', _routing_sql(sql), re.I)}
+            sources = [s for n, s in enumerate(self._all_sources, 1) if n in used]
+        else:
+            sources = [src]
+        for source in sources:
+            origin = getattr(source, 'source_url', '')
+            if not origin:
+                continue
+            link = {'uri' if origin.startswith('mcp://') else 'url': origin,
+                    'fetched_at': getattr(source, 'fetched_at', '')}
+            if source is src:
+                refs[0].update(link)
+            else:
+                refs.append({'type': '补充来源', 'source': source.name, 'title': source.name, **link})
+        return refs
 
     def _source_review_evidence(self):
         check = getattr(self, "_candidate_review_check", "")
@@ -907,8 +1087,14 @@ class DataToolsMixin:
 
     def _format_successful_query(
         self, sql, src, frame, *, observe_result=None, result_grain=None, result_contract=None,
-        routed_sql=None, check_metric_binding=False,
+        routed_sql=None, check_metric_binding=False, capture_read=None,
     ):
+        if capture_read is not None and routed_sql:
+            from data.sources._utils import is_write_sql
+            if (re.match(r'(?i)^\s*(?:select|with)\b', _routing_sql(routed_sql))
+                    and not is_write_sql(routed_sql)):
+                # Handoff on the request thread, before the lossy display preview.
+                capture_read((src, frame))
         self._observe_query_result(
             sql, src, frame, observe_result, result_grain=result_grain,
             result_contract=result_contract, routed_sql=routed_sql, check_metric_binding=check_metric_binding,
@@ -917,19 +1103,20 @@ class DataToolsMixin:
 
     def _tool_query_data_with_refs(
         self, sql: str, *, observe_result=None, result_grain=None, result_contract=None, check_metric_binding=False,
+        capture_read=None,
     ) -> tuple[str, list[dict]]:
         routed_statements: list[str] = []
-        if observe_result is not None and self._needs_routed_statement(result_contract):
+        if capture_read is not None or (observe_result is not None and self._needs_routed_statement(result_contract)):
             src, df, error = self._execute_routed_query(sql, capture_sql=routed_statements.append)
         else:
             src, df, error = self._execute_routed_query(sql)
         if error:
             refs = self._data_refs_for_sql(sql, src) if src else []
-            return f"SQL Error: {error}", refs
+            return self._query_error_text(sql, error, src), refs
         return self._format_successful_query(
             sql, src, df, observe_result=observe_result, result_grain=result_grain,
             result_contract=result_contract, routed_sql=routed_statements[0] if routed_statements else None,
-            check_metric_binding=check_metric_binding,
+            check_metric_binding=check_metric_binding, capture_read=capture_read,
         )
 
     def _estimate_query_rows_for_job(self, src, sql: str) -> int | None:
@@ -946,11 +1133,12 @@ class DataToolsMixin:
 
     def _tool_query_data_with_jobs(
         self, sql: str, *, observe_result=None, result_grain=None, result_contract=None, check_metric_binding=False,
+        capture_read=None,
     ):
         diagnostics = {
             name: value for name, value in (
                 ("observe_result", observe_result), ("result_grain", result_grain),
-                ("result_contract", result_contract),
+                ("result_contract", result_contract), ("capture_read", capture_read),
             ) if value is not None
         }
         if check_metric_binding:
@@ -1007,16 +1195,17 @@ class DataToolsMixin:
         if job.get("status") == "canceled":
             return "查询已取消。", refs
         if job.get("status") != "succeeded":
-            return f"SQL Error: {job.get('error') or 'background job failed'}", refs
+            err_text = str(job.get('error') or 'background job failed')
+            return self._query_error_text(rewritten_sql, err_text, src), refs
         if result_holder.get("error"):
-            return f"SQL Error: {result_holder['error']}", refs
+            return self._query_error_text(rewritten_sql, str(result_holder['error']), src), refs
         df = result_holder.get("df")
         if df is None:
             return "SQL Error: background result unavailable", refs
         log.info("[tools] query_data job  source=%s  rows=%d  sql=%.80r",
                  getattr(src, "name", "?"), len(df), sql_preview)
         return self._format_successful_query(
-            sql, src, df, routed_sql=rewritten_sql if self._needs_routed_statement(result_contract) else None,
+            sql, src, df, routed_sql=rewritten_sql if capture_read is not None or self._needs_routed_statement(result_contract) else None,
             **diagnostics,
         )
 
@@ -1434,7 +1623,7 @@ class DataToolsMixin:
         except KeyError as exc:
             return str(exc)
         except Exception as exc:
-            return f"Analysis error: {exc}"
+            return _analysis_error(exc)
 
         return self._finalize_analysis_result(
             entry, ret, analysis_name, sql, target_column, n_deciles
@@ -1483,7 +1672,7 @@ class DataToolsMixin:
             except KeyError as exc:
                 return str(exc), refs
             except Exception as exc:
-                return f"Analysis error: {exc}", refs
+                return _analysis_error(exc), refs
             return self._finalize_analysis_result(
                 entry, ret, analysis_name, sql, target_column, n_deciles
             ), refs

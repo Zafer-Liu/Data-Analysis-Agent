@@ -20,6 +20,7 @@
 - 单数据源时永远不需要此对象（``session.py`` 保证不创建）。
 """
 import logging
+import re
 import threading
 import tempfile
 from pathlib import Path
@@ -157,6 +158,26 @@ class MergedDataSource(DataSource):
 
     # ── DataSource interface ──────────────────────────────────────────────────
 
+    @property
+    def analysis_table_names(self) -> tuple[str, ...]:
+        """Only unprefixed tables created on this connection, not source views."""
+        with self._lock:
+            return tuple(self._analysis_tables)
+
+    def get_analysis_schema(self, table_name: Optional[str] = None) -> str:
+        """Read derived metadata without replacing the session's original source schemas."""
+        parts = []
+        with self._lock:
+            for name in self._analysis_tables:
+                if table_name is not None and name.casefold() != table_name.casefold():
+                    continue
+                try:
+                    rows = self._conn.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]
+                    parts.append(_table_schema_str(self._conn, name, rows))
+                except Exception as exc:
+                    log.warning("[MergedDS] analysis schema unavailable: %s", type(exc).__name__)
+        return "\n\n".join(parts)
+
     def get_schema(self) -> str:
         """返回合并连接中所有带前缀表的 schema，按数据源分组展示。"""
         parts: List[str] = []
@@ -165,8 +186,6 @@ class MergedDataSource(DataSource):
         src_sections: Dict[int, List[str]] = {i: [] for i in range(1, len(self._sources) + 1)}
         for prefixed, (idx, _) in self._prefix_map.items():
             src_sections[idx].append(prefixed)
-        # 分析表单独一组
-        analysis_section: List[str] = list(self._analysis_tables)
 
         for idx, src in enumerate(self._sources, start=1):
             table_parts: List[str] = []
@@ -186,12 +205,9 @@ class MergedDataSource(DataSource):
                 )
                 parts.append(header + "\n" + "\n\n".join(table_parts))
 
-        for tbl in analysis_section:
-            try:
-                rows = self._conn.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0]
-                parts.append(_table_schema_str(self._conn, tbl, rows))
-            except Exception:
-                pass
+        derived = self.get_analysis_schema()
+        if derived:
+            parts.append(derived)
 
         return "\n\n".join(parts) if parts else "No tables in merged source."
 
@@ -213,8 +229,14 @@ class MergedDataSource(DataSource):
             return pd.DataFrame(), str(exc)
 
     def execute_query_batches(self, sql: str, *, budget=None, cancel=None):
+        from infrastructure.resource_budget import query_memory_settings
         with self._lock:
             self._prepare_query(sql)
+            # The spill directory may be memory-backed; keep buffer and spill inside available memory.
+            memory_limit, temp_limit = query_memory_settings(512 << 20, 8 << 30)
+            self._conn.execute(f"SET memory_limit='{memory_limit}B'")
+            if self._spill_limit_enforced:
+                self._conn.execute(f"SET max_temp_directory_size='{temp_limit}B'")
             reader = self._conn.execute(sql).fetch_record_batch(rows_per_batch=4096)
             try:
                 for batch in reader:
@@ -228,6 +250,10 @@ class MergedDataSource(DataSource):
     def create_analysis_table(self, sql: str, table_name: str = "analysis_data",
                               _df=None) -> str:
         """在合并连接中创建派生/分析表，供后续查询使用。"""
+        if not isinstance(table_name, str) or not table_name.strip() or '"' in table_name:
+            return 'Error building analysis table: expected an unquoted table name'
+        if re.match(r'^src\d+__', table_name, re.IGNORECASE):
+            return 'Error building analysis table: srcN__ prefixes are reserved for input tables'
         with self._lock:
             if _df is not None:
                 _register(self._conn, table_name, _df)
@@ -244,7 +270,8 @@ class MergedDataSource(DataSource):
                 except Exception as exc:
                     return f"Error building analysis table: {exc}"
 
-            if table_name not in self._analysis_tables:
+            # DuckDB resolves quoted names case-insensitively, including replacements.
+            if not any(name.casefold() == table_name.casefold() for name in self._analysis_tables):
                 self._analysis_tables.append(table_name)
             return _table_schema_str(self._conn, table_name, rows)
 

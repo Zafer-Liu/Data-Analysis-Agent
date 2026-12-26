@@ -34,26 +34,36 @@ ANALYSIS_DESC = (
     "使用 scikit-learn 进行通用机器学习建模：分类（随机森林/逻辑回归）、"
     "回归（随机森林/线性/岭回归）、聚类（KMeans），自动预处理缺失值与类别特征，"
     "输出评估指标、特征重要性或聚类结果及 Markdown 报告。"
-    "通过 groupby_column 参数传入模型类型（rf / lr / lm / ridge / kmeans，默认 rf）；"
+    "通过 groupby_column 参数传入模型类型（rf / rf_regressor / rf_classifier / lr / lm / ridge / kmeans，"
+    "默认 rf：数值型连续目标自动做随机森林回归，类别目标做分类）；"
     "通过 n_deciles 参数传入聚类数 k 或随机种子（默认 42）。"
     "需要安装可选依赖：pip install -r requirements/ml.txt"
 )
 REQUIRED_PARAMS = ["target_column"]
 OPTIONAL_PARAMS = [
-    "groupby_column (model: rf / lr / lm / ridge / kmeans, default rf)",
+    "groupby_column (model: rf / rf_regressor / rf_classifier / lr / lm / ridge / kmeans, default rf)",
     "n_deciles (kmeans 聚类数 或 随机种子, default 42)",
 ]
 OUTPUT_TABLES = ["analysis_result", "analysis_breakdown", "analysis_metrics"]
 
 _MODEL_ALIASES = {
     "rf": "random_forest", "random_forest": "random_forest", "forest": "random_forest",
+    "rf_regressor": "rf_regressor", "rfr": "rf_regressor", "rf_reg": "rf_regressor",
+    "random_forest_regressor": "rf_regressor",
+    "rf_classifier": "rf_classifier", "rfc": "rf_classifier", "rf_clf": "rf_classifier",
+    "random_forest_classifier": "rf_classifier",
     "lr": "logistic", "logistic": "logistic", "logreg": "logistic",
     "lm": "linear", "linear": "linear", "ols": "linear",
     "ridge": "ridge",
     "kmeans": "kmeans", "k-means": "kmeans", "k_means": "kmeans", "cluster": "kmeans",
 }
+_FOREST_MODELS = frozenset({"random_forest", "rf_regressor", "rf_classifier"})
 _DEFAULT_SEED = 42
 _N_ESTIMATORS = 100
+_TEST_SIZE = 0.3
+_MAX_CLASSES = 200            # 分类目标的最大类别数；更多类别通常意味着应做回归
+_MAX_DISCRETE_LEVELS = 20     # 整数目标超过该取值数时，rf 视为连续目标
+_MEMORY_SHARE = 0.7           # 预估占用不超过可用内存的比例
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -128,12 +138,59 @@ def _pick_model(task: str, model: str, seed: int):
     return KMeans(n_clusters=max(2, int(seed)), n_init=10, random_state=42)
 
 
-def _task_from_model(model: str) -> str:
+def _is_continuous(y: pd.Series) -> bool:
+    """A numeric target with fractional values or many integer levels is a regression target."""
+    if pd.api.types.is_bool_dtype(y) or not pd.api.types.is_numeric_dtype(y):
+        return False
+    values = y.dropna().astype(float)
+    if values.empty:
+        return False
+    return bool((values % 1 != 0).any()) or values.nunique() > _MAX_DISCRETE_LEVELS
+
+
+def _task_from_model(model: str, y: Optional[pd.Series] = None) -> str:
     if model == "kmeans":
         return "clustering"
-    if model in ("linear", "ridge"):
+    if model in ("linear", "ridge", "rf_regressor"):
+        return "regression"
+    if model == "random_forest" and y is not None and _is_continuous(y):
         return "regression"
     return "classification"
+
+
+def _check_memory(task: str, model: str, n_rows: int, n_features: int, n_classes: int) -> None:
+    """Refuse a fit whose estimated peak would exceed this process's memory headroom.
+
+    A fully grown forest keeps roughly 1.3 nodes per training row in each tree; every
+    node stores 64 bytes plus 8 bytes per class. Without this check the container can
+    be killed outright instead of returning an error.
+    """
+    from infrastructure.resource_budget import available_memory_bytes
+
+    n_train = max(1, int(n_rows * (1 - _TEST_SIZE)))
+    k = max(1, n_classes) if task == "classification" else 1
+    estimate = 4 * n_rows * (n_features + 1) * 8
+    if task == "classification":
+        estimate += 3 * n_rows * k * 8
+    if model in _FOREST_MODELS:
+        node_bytes = 1.3 * n_train * (64 + 8 * k)
+        estimate += (_N_ESTIMATORS + 1) * node_bytes
+    try:
+        budget = int(available_memory_bytes() * _MEMORY_SHARE)
+    except Exception:
+        return
+    if estimate <= budget:
+        return
+    safe_rows = int(n_rows * budget / estimate)
+    safe_rows = int(float(f"{max(safe_rows, 0):.2g}"))
+    hint = (f"请在 SQL 中抽样到约 {safe_rows} 行以内（例如 ORDER BY random() LIMIT {safe_rows}）"
+            if safe_rows >= 50 else "请先在 SQL 中聚合或筛选数据")
+    if task == "classification" and k > 20:
+        hint += f"，或减少目标类别数（当前 {k} 类）"
+    raise MemoryError(
+        f"内存预估不足：该模型约需 {estimate / 2**30:.1f} GiB，当前可用约 {budget / 2**30:.1f} GiB，"
+        f"已停止训练以免进程被系统终止。{hint}。"
+    )
 
 
 # ── 分类评估 ───────────────────────────────────────────────────────────────
@@ -310,9 +367,10 @@ def run(
     from sklearn.model_selection import train_test_split
 
     model_name = (groupby_column or "rf").strip().lower()
-    model = _MODEL_ALIASES.get(model_name, "rf")
+    model = _MODEL_ALIASES.get(model_name, "random_forest")
     seed = int(n_deciles) if int(n_deciles) > 0 else _DEFAULT_SEED
-    task = _task_from_model(model)
+    has_target = bool(target_column) and target_column in df.columns
+    task = _task_from_model(model, df[target_column] if has_target else None)
 
     df = _fill_missing(df, target_column if task != "clustering" else None)
 
@@ -320,6 +378,7 @@ def run(
         X = df if target_column not in df.columns else df.drop(columns=[target_column])
         if X.shape[1] < 1:
             raise ValueError("聚类需要至少一个特征列。")
+        _check_memory(task, model, len(X), X.shape[1], 0)
         X_arr, names = _encode_X(X)
         clf = _pick_model("clustering", model, seed)
         labels = clf.fit_predict(X_arr)
@@ -346,13 +405,29 @@ def run(
     if X.shape[1] < 1:
         raise ValueError("至少需要一个特征列。")
 
+    dropped = 0
+    if task == "regression":
+        # Regress on the target's values, never on label codes of its text form.
+        y_num = pd.to_numeric(y_series, errors="coerce").astype(float)
+        keep = np.isfinite(y_num.to_numpy())
+        dropped = int((~keep).sum())
+        if keep.sum() < 2:
+            raise ValueError(f"回归目标列 '{target_column}' 需要数值型取值；请在 SQL 中转换或筛选后再建模。")
+        X, y_arr, classes = X.loc[keep], y_num.to_numpy()[keep], None
+    else:
+        y_arr, classes = _encode_y(y_series)
+        if len(classes) > _MAX_CLASSES:
+            raise ValueError(
+                f"目标列 '{target_column}' 有 {len(classes)} 个不同取值，超过分类上限 {_MAX_CLASSES}。"
+                "数值目标请用 groupby_column='rf_regressor'、'ridge' 或 'lm' 做回归，或先在 SQL 中分箱。"
+            )
+    _check_memory(task, model, len(X), X.shape[1], len(classes or []))
     X_arr, names = _encode_X(X)
-    y_arr, classes = _encode_y(y_series)
 
     train_test = task == "classification" or task == "regression"
-    if train_test and len(df) >= 6:
+    if train_test and len(X_arr) >= 6:
         X_train, X_test, y_train, y_test = train_test_split(
-            X_arr, y_arr, test_size=0.3, random_state=_DEFAULT_SEED,
+            X_arr, y_arr, test_size=_TEST_SIZE, random_state=_DEFAULT_SEED,
         )
     else:
         X_train = X_test = X_arr
@@ -382,6 +457,8 @@ def run(
     result_df = metrics_df.copy()
     result_df.loc[len(result_df)] = {"metric": "n_train", "value": len(X_train)}
     result_df.loc[len(result_df)] = {"metric": "n_test", "value": len(X_test)}
+    if dropped:
+        result_df.loc[len(result_df)] = {"metric": "n_dropped_missing_target", "value": dropped}
     markdown = _build_md(
         task, clf.__class__.__name__, target_column,
         len(X_train), len(X_test), len(names), metrics_df, {"importance": imp},

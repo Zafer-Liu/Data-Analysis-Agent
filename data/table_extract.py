@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Turn unstructured sources (HTML / JSON / CSV / PDF) into clean table grids.
+"""Turn public HTML / JSON / CSV / XLSX / PDF into clean table grids.
 
-Pure extraction and normalization, no agent imports.  The agent layer owns
-URL safety (SSRF validation); this module only guards scheme, size and
-content caps.  Every parse function returns a list of "grid" dicts
+No agent imports. Page and table reads share the public URL and redirect
+policy. Every parse function returns a list of "grid" dicts
 ``{"name": str, "rows": list[list]}`` where the first row may or may not
 be a header — :func:`normalize_grids` decides via header detection.
 """
@@ -39,7 +38,7 @@ _FETCH_HEADERS = {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
     ),
-    "Accept": "text/html,application/json,text/csv,application/pdf,*/*",
+    "Accept": "text/html,application/json,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,*/*",
 }
 
 
@@ -99,7 +98,8 @@ def _df_to_grid(frame: pd.DataFrame, name: str, include_header: bool = True) -> 
 
 def parse_html_tables(html: str) -> List[GridTable]:
     try:
-        frames = pd.read_html(io.StringIO(html), header=None, flavor="lxml")
+        # Let _promote_numeric distinguish decimal commas from thousands groups.
+        frames = pd.read_html(io.StringIO(html), header=None, flavor="lxml", thousands=None)
     except ValueError as exc:
         raise TableExtractError("FETCH-001", f"页面中未检测到 HTML 表格: {exc}") from exc
     except Exception as exc:  # lxml parse failures on malformed markup
@@ -204,45 +204,71 @@ def parse_pdf_tables(data: bytes) -> List[GridTable]:
         raise TableExtractError("PDF-002", f"PDF 无法解析（可能已加密或损坏）: {exc}") from exc
 
 
-def fetch_url_tables(url: str, timeout: int = 30) -> List[GridTable]:
-    """Fetch an http/https URL and parse its body into table grids.
+def parse_xlsx_tables(raw: bytes) -> List[GridTable]:
+    """Use the existing archive/XML checks before opening a remote workbook."""
+    from .import_pipeline import _open_xlsx, _xlsx_metadata
 
-    Only scheme and size are guarded here; the agent layer performs full
-    SSRF validation before calling this function.
-    """
+    stream = io.BytesIO(raw)
+    limits = {
+        "max_xlsx_bytes": MAX_FETCH_BYTES, "max_xml_bytes": 48 * 1024 * 1024,
+        "max_shared_strings_bytes": 8 * 1024 * 1024, "max_columns": 512,
+        "max_cells": MAX_TOTAL_CELLS, "max_cell_bytes": 128 * 1024,
+    }
+    try:
+        _xlsx_metadata(stream, limits)
+        stream.seek(0)
+        workbook = _open_xlsx(stream, {})
+        try:
+            grids = []
+            if len(workbook.worksheets) > 32:
+                raise TableExtractError("FETCH-002", "工作表过多，请提供拆分后的工作簿")
+            for sheet in workbook.worksheets:
+                if sheet.sheet_state != "visible":
+                    continue
+                sheet.reset_dimensions()
+                rows = []
+                for record in sheet.iter_rows(values_only=True):
+                    if any(value is not None for value in record):
+                        rows.append([_cell(value) for value in record])
+                        if len(rows) > MAX_ROWS_PER_TABLE + 1:
+                            break
+                if _filter_junk(rows):
+                    grids.append({"name": sheet.title, "rows": rows})
+            return grids
+        finally:
+            workbook.close()
+    except TableExtractError:
+        raise
+    except Exception as exc:
+        raise TableExtractError("FETCH-001", f"工作簿不可用或超过安全限制：{exc}") from exc
+
+
+def fetch_table_document(url: str, timeout: int = 30) -> Tuple[List[GridTable], str]:
+    """Fetch once and retain the effective URL for both parsing and attribution."""
     import requests
+    from infrastructure.public_web import open_public_url
 
-    scheme = str(url or "").split(":", 1)[0].lower()
-    if scheme not in ("http", "https"):
-        raise TableExtractError("FETCH-001", "仅支持 http/https 链接")
     timeout = max(5, min(int(timeout or 30), 60))
     try:
-        response = requests.get(
-            url, headers=_FETCH_HEADERS, timeout=timeout, stream=True,
-        )
-    except requests.RequestException as exc:
+        with open_public_url(url, headers=_FETCH_HEADERS, timeout=timeout) as (response, final_url):
+            if response.status_code >= 400:
+                raise TableExtractError("FETCH-001", f"目标返回 HTTP {response.status_code}")
+            declared = response.headers.get("Content-Length")
+            if declared and declared.isdigit() and int(declared) > MAX_FETCH_BYTES:
+                raise TableExtractError("FETCH-002", f"内容超过 {MAX_FETCH_BYTES} 字节上限")
+            raw = bytearray()
+            for chunk in response.iter_content(chunk_size=65536):
+                if len(raw) + len(chunk) > MAX_FETCH_BYTES:
+                    raise TableExtractError("FETCH-002", f"内容超过 {MAX_FETCH_BYTES} 字节上限")
+                raw.extend(chunk)
+            content_type = response.headers.get("Content-Type", "")
+    except (requests.RequestException, ValueError) as exc:
         raise TableExtractError("FETCH-001", f"请求失败: {exc}") from exc
-    with response:
-        if response.status_code >= 400:
-            raise TableExtractError(
-                "FETCH-001", f"目标返回 HTTP {response.status_code}")
-        declared = response.headers.get("Content-Length")
-        if declared and declared.isdigit() and int(declared) > MAX_FETCH_BYTES:
-            raise TableExtractError(
-                "FETCH-002", f"内容超过 {MAX_FETCH_BYTES} 字节上限")
-        chunks: List[bytes] = []
-        size = 0
-        for chunk in response.iter_content(chunk_size=65536):
-            if not chunk:
-                continue
-            size += len(chunk)
-            if size > MAX_FETCH_BYTES:
-                raise TableExtractError(
-                    "FETCH-002", f"内容超过 {MAX_FETCH_BYTES} 字节上限")
-            chunks.append(chunk)
-        raw = b"".join(chunks)
-        content_type = response.headers.get("Content-Type", "")
-    return _parse_body(raw, url, content_type)
+    return _parse_body(bytes(raw), final_url, content_type), final_url
+
+
+def fetch_url_tables(url: str, timeout: int = 30) -> List[GridTable]:
+    return fetch_table_document(url, timeout)[0]
 
 
 def _parse_body(raw: bytes, url: str, content_type: str) -> List[GridTable]:
@@ -250,7 +276,14 @@ def _parse_body(raw: bytes, url: str, content_type: str) -> List[GridTable]:
     path = url.split("?", 1)[0].split("#", 1)[0].lower()
     if raw[:1024].lstrip().startswith(b"%PDF-") or "pdf" in ct or path.endswith(".pdf"):
         return parse_pdf_tables(raw)
-    text = raw.decode("utf-8", errors="replace")
+    if raw.startswith(b"PK\x03\x04") or "spreadsheetml" in ct or path.endswith(".xlsx"):
+        return parse_xlsx_tables(raw)
+    if path.endswith(".xls") or raw.startswith(b"\xd0\xcf\x11\xe0"):
+        raise TableExtractError("FETCH-001", "旧版 XLS 请先转换为 XLSX 或 CSV")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("gb18030", errors="replace")
     stripped = text.lstrip()
     if "json" in ct or path.endswith(".json") or stripped[:1] in ("{", "["):
         return parse_json_tables(text)
@@ -282,12 +315,14 @@ def _promote_numeric(frame: pd.DataFrame) -> None:
         non_empty = raw[raw.ne("")]
         if non_empty.empty:
             continue
-        cleaned = non_empty.str.replace(",", "", regex=False)
-        if pd.to_numeric(cleaned, errors="coerce").notna().all():
-            frame[column] = pd.to_numeric(
-                frame[column].astype(str).str.replace(",", "", regex=False),
-                errors="coerce",
-            )
+        # A leading zero cannot be a thousands group: '0,924' means 0.924.
+        # Leave other ambiguous formats as text instead of silently scaling them.
+        cleaned = non_empty.str.replace(r"^([+-]?0),(\d+)$", r"\1.\2", regex=True)
+        grouped = cleaned.str.fullmatch(r"[+-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?")
+        cleaned = cleaned.where(~grouped, cleaned.str.replace(",", "", regex=False))
+        numbers = pd.to_numeric(cleaned, errors="coerce")
+        if numbers.notna().all():
+            frame[column] = numbers.reindex(frame.index)
 
 
 def normalize_grids(
@@ -306,7 +341,8 @@ def normalize_grids(
         if rows is None:
             dropped += 1
         else:
-            usable.append({"name": str(grid.get("name") or ""), "rows": rows})
+            usable.append({"name": str(grid.get("name") or ""), "rows": rows,
+                           "truncated": bool(grid.get("truncated"))})
     kept = usable[:MAX_TABLES_PER_SOURCE]
     dropped += len(usable) - len(kept)
 
@@ -316,6 +352,9 @@ def normalize_grids(
     for grid in kept:
         rows = grid["rows"]
         width = max(len(row) for row in rows)
+        if width * min(len(rows) - 1, MAX_ROWS_PER_TABLE) > MAX_TOTAL_CELLS:
+            dropped += 1
+            continue
         padded = [list(row) + [None] * (width - len(row)) for row in rows]
         header_index = _detect_header_row(padded)
         header = padded[header_index]
@@ -334,7 +373,7 @@ def normalize_grids(
         if frame.empty:
             dropped += 1
             continue
-        truncated = False
+        truncated = bool(grid.get("truncated"))
         if len(frame) > MAX_ROWS_PER_TABLE:
             frame = frame.iloc[:MAX_ROWS_PER_TABLE].copy()
             truncated = True

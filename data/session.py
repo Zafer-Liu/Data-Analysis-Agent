@@ -286,6 +286,7 @@ class ChatSession:
                 "id": e["id"],
                 "name": getattr(e["source"], "name", "未命名"),
                 "type": type(e["source"]).__name__.replace("DataSource", "").lower(),
+                **({"origin": "mcp"} if str(getattr(e["source"], "source_url", "")).startswith("mcp://") else {}),
                 "active": e["id"] in active_set,
                 "capabilities": e["source"].get_capabilities() if callable(getattr(e["source"], "get_capabilities", None)) else {},
                 "snapshot_id": str(getattr(getattr(e["source"], "handle", None), "snapshot_id", "") or ""),
@@ -296,9 +297,9 @@ class ChatSession:
     def get_combined_schema(self) -> str:
         """Merged schema from all ACTIVE sources.
 
-        When multiple sources are active and any two share the same table name,
-        each table is prefixed with ``src{N}__`` (1-based) so that the LLM can
-        unambiguously reference it.  Single-source behaviour is unchanged.
+        Use ``src{N}__`` (1-based) for collisions and public supplements. A
+        cross-source JOIN requires both prefixes even for distinct names.
+        Single-source behaviour is unchanged.
 
         The prefix is understood by ``BusinessAgent._route_query`` and
         ``_tool_query_data`` / ``_tool_create_analysis_table``, which strip it
@@ -325,12 +326,13 @@ class ChatSession:
             all_table_names.extend(tables)
 
         collision = len(all_table_names) != len(set(all_table_names))
+        qualify = collision or any(getattr(e["source"], "source_url", "") for e in active)
 
         parts = []
         for idx, entry in enumerate(active, start=1):
             src = entry["source"]
             raw_schema = src.get_schema()
-            if collision:
+            if qualify:
                 # Prefix every "Table: <name>" line with src{N}__ so the LLM
                 # (and the router) can tell tables apart across sources.
                 import re as _re

@@ -250,7 +250,7 @@ BUILTIN_TOOL_REGISTRY = ToolRegistry([
             "在线表格", "解析pdf", "pdf 表格", "json 接口", "csv 链接",
             "fetch table", "scrape table", "web table", "web scrape", "pdf table",
         ),
-        discovery_summary="Fetch a URL (HTML/JSON/CSV/PDF) and register its tables as a queryable data source.",
+        discovery_summary="Preview or import public HTML/JSON/CSV/XLSX/PDF tables for SQL analysis.",
         side_effect="session",
     ),
     _spec(
@@ -355,6 +355,18 @@ BUILTIN_TOOL_REGISTRY = ToolRegistry([
         discovery_summary="Clean missing values, outliers, and related table-quality issues.",
         execution_mode="auto", job_threshold="clean_rows_gte_50000",
         requires_runtime=True,
+    ),
+    _spec(
+        "export_query_result", "output", default_exposed=False, discoverable=True,
+        discovery_keywords=("导出查询结果", "export query result"),
+        discovery_summary="Export one authorized current-turn query to a requested CSV, JSON or XLSX file.",
+        requires_data_source=True, requires_runtime=True, confirmation="explicit_request",
+    ),
+    _spec(
+        "verify_deliverables", "read", default_exposed=False, discoverable=True,
+        discovery_keywords=("核对交付文件", "verify deliverables"),
+        discovery_summary="Check this turn's requested output receipts without reading arbitrary files.",
+        requires_data_source=True, requires_runtime=True,
     ),
     _spec(
         "export_excel", "output", default_exposed=False,

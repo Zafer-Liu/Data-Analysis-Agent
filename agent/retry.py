@@ -11,6 +11,7 @@ Usage:
     response = call_with_retry(lambda: client.chat.completions.create(...))
 """
 import logging
+import re
 import time
 from typing import Tuple
 
@@ -34,6 +35,37 @@ def is_context_length_error(exc: Exception) -> bool:
         "request_too_large_for_model",
     )
     return any(marker in message for marker in markers)
+
+
+_BAD_REQUEST_TEXT = re.compile(r"\b400\b|bad request|invalid_request_error|badrequesterror", re.IGNORECASE)
+
+
+def is_bad_request(exc: Exception) -> bool:
+    """Return True for an HTTP 400 from the provider.
+
+    Covers OpenAI SDK errors (status_code / BadRequestError) and wrappers that
+    re-raise the provider status only in the message, such as RuntimeError("provider 400").
+    """
+    return (getattr(exc, "status_code", None) == 400
+            or type(exc).__name__ == "BadRequestError"
+            or bool(_BAD_REQUEST_TEXT.search(str(exc))))
+
+
+def relax_tool_choice(call_kwargs: dict) -> bool:
+    """Replace a forced tool_choice with "auto" plus an explicit next-step request.
+
+    Some OpenAI-compatible providers reject a named or "required" tool_choice with
+    HTTP 400. Asking for the tool keeps the turn alive. Returns False when the
+    request did not force a tool, so there is nothing to relax.
+    """
+    choice = call_kwargs.get("tool_choice")
+    if choice in (None, "auto", "none"):
+        return False
+    name = ((choice.get("function") or {}).get("name") or "") if isinstance(choice, dict) else ""
+    note = f"[NEXT STEP] Call the {name} tool now." if name else "[NEXT STEP] Call one of the available tools now."
+    call_kwargs["tool_choice"] = "auto"
+    call_kwargs["messages"] = [*call_kwargs.get("messages", []), {"role": "user", "content": note}]
+    return True
 
 
 def is_retryable(exc: Exception) -> Tuple[bool, float]:

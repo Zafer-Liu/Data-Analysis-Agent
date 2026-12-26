@@ -708,6 +708,68 @@ class WorkspaceToolService:
             "character_limit_reached": char_truncated,
         }
 
+    def _delivery_path(self, uri: str) -> Path:
+        """Only canonical output URIs; never follow links or fall back across roots."""
+        if not self.session_id or (workspace_manager.workspace_id_for_session(self.session_id) or '') != self.workspace_id:
+            raise WorkspaceToolError('workspace changed since request')
+        path, alias, root = self._location(uri, write=True)
+        prefix = f'workspace://{alias}/'
+        if (alias != ('user' if self.workspace_id else 'outputs') or not uri.startswith(prefix)
+                or path != root.resolve() / uri[len(prefix):] or path == root.resolve()):
+            raise WorkspaceToolError('invalid or redirected output path')
+        return path
+
+    def write_export(self, uri: str, content: bytes, *, checkpoint, replace_sha256: str | None = None) -> None:
+        """Publish a bounded export. Replace only the caller's own unchanged earlier output."""
+        if not content or len(content) > MAX_WRITE_BYTES:
+            raise WorkspaceToolError('export must be non-empty and at most 20 MiB')
+        path = self._delivery_path(uri)
+        if path.exists() or path.is_symlink():
+            if replace_sha256 is None:
+                raise WorkspaceToolError('output already exists; choose a new filename, do not overwrite it')
+            if (path.is_symlink() or not path.is_file()
+                    or hashlib.sha256(self.read_delivery(uri)).hexdigest() != replace_sha256):
+                raise WorkspaceToolError('output changed since it was exported; it was not replaced')
+        elif replace_sha256 is not None:
+            raise WorkspaceToolError('the earlier output is missing; it was not replaced')
+        self._track_before_mutation(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path != self._delivery_path(uri):
+            raise WorkspaceToolError('output directory changed')
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.query-', delete=False) as handle:
+                temp = Path(handle.name)
+                handle.write(content)
+            checkpoint()
+            if path != self._delivery_path(uri):
+                raise WorkspaceToolError('output directory changed')
+            if replace_sha256 is not None:
+                os.replace(temp, path)
+                temp = None
+            # Both operations fail if the destination appeared since preflight.
+            elif os.name == 'nt':
+                os.rename(temp, path)
+                temp = None
+            else:
+                os.link(temp, path)
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+        if uri.startswith('workspace://outputs/'):
+            workspace_manager.system_workspace.invalidate('outputs')
+
+    def read_delivery(self, uri: str) -> bytes:
+        path = self._delivery_path(uri)
+        size = path.stat().st_size
+        if not path.is_file() or not 0 < size <= MAX_WRITE_BYTES:
+            raise WorkspaceToolError('output missing, empty or oversized')
+        with path.open('rb') as source:
+            data = source.read(size + 1)
+        if len(data) != size:
+            raise WorkspaceToolError('output changed during verification')
+        return data
+
     def write_file(self, file_path: str, content: str) -> dict:
         path = self._path(file_path, write=True)
         encoded = content.encode("utf-8")

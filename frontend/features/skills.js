@@ -191,8 +191,13 @@ import { $, state } from "../core/runtime.js";
       button.className = `skill-picker-item${index === state.skillPickerIndex ? " active" : ""}`;
       button.dataset.skill = skill.name;
       const tags = skillTags(skill);
+      const visibleTags = tags.slice(0, 2);
+      const hiddenCount = Math.max(0, tags.length - visibleTags.length);
+      const moreMarkup = hiddenCount
+        ? `<span class="skill-picker-tag skill-picker-tag--more" title="${esc(tags.slice(2).map(tagLabel).join(" / "))}">+${hiddenCount}</span>`
+        : "";
       const tagMarkup = tags.length
-        ? `<span class="skill-picker-tags">${tags.map(tag => `<span class="skill-picker-tag" title="${esc(tag)}">${esc(tagLabel(tag))}</span>`).join("")}</span>`
+        ? `<span class="skill-picker-tags">${visibleTags.map(tag => `<span class="skill-picker-tag" title="${esc(tag)}">${esc(tagLabel(tag))}</span>`).join("")}${moreMarkup}</span>`
         : "";
       button.innerHTML = `
         <span class="skill-picker-icon skill-picker-icon--letter">${esc((skill.display_name || skill.name || "S")[0].toUpperCase())}</span>
@@ -203,7 +208,7 @@ import { $, state } from "../core/runtime.js";
         </span>
         <span class="skill-picker-actions">
           <span class="skill-picker-source">${esc(sourceLabel(skill.source))}</span>
-          <span class="skill-picker-view" data-skill-view="${esc(skill.name)}" title="查看/编辑">📝</span>
+          <span class="skill-picker-view" data-skill-view="${esc(skill.name)}" title="查看/编辑" aria-label="查看或编辑"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
         </span>`;
       button.addEventListener("click", (e) => {
         if (e.target.closest("[data-skill-view]")) {

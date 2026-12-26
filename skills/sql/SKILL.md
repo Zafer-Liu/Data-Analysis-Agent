@@ -3,7 +3,7 @@ name: sql
 description: 使用 SQL 安全查询当前已选择的数据表（query 数据查询）
 icon: 🗄️
 tags: [mode-business, mode-ml, mode-empirical, data-preparation]
-allowedTools: [get_schema, get_table_detail, query_data]
+allowedTools: [get_schema, get_table_detail, query_data, export_query_result, verify_deliverables]
 ---
 # SQL 查询
 
@@ -14,7 +14,10 @@ allowedTools: [get_schema, get_table_detail, query_data]
 1. Use `get_schema` before writing SQL to confirm real table and field names.
 2. Use `get_table_detail` when a specific table needs deeper metadata.
 3. Use `query_data` for read-only SQL. Prefer aggregate queries and explicit `LIMIT` for previews.
-4. Do not use write, export, cleanup, or analysis tools from this skill.
+4. Keep SQL read-only. Only when this request explicitly asks for a file, use
+   `export_query_result` on the final query's `qr_` reference and check the
+   delivery receipt. Never use a preview limit for a full export. Do not write
+   mutating SQL, export whole source tables via the Excel workflow, or run cleanup tools.
 
 ## Result contract
 

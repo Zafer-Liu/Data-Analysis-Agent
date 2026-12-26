@@ -11,7 +11,6 @@ from agent.workflows.runtime import workflow_runtime_manager
 from agent.workflows.service import WorkflowService
 
 
-_CREATE_VERBS = ("创建", "新建", "生成", "搭建", "create", "build")
 _WORKFLOW_COMPLEXITY_SIGNALS = (
     "多数据源", "多个数据源", "交叉", "对比", "长报告", "报告", "审批", "复核",
     "风险", "异常", "清洗", "workflow", "工作流", "multi-source", "approval",
@@ -111,11 +110,26 @@ def _template_from_request(text: str) -> str | None:
     return None
 
 
+_MAX_FAST_CREATE_CHARS = 300
+# The create verb must govern "workflow" itself ("create a monthly sales workflow",
+# "新建一个经营分析工作流"). A brief that only mentions a workflow is an analysis request.
+_CREATE_WORKFLOW_RE = re.compile(
+    r"(?<![\w-])(?:create|build|set\s+up)\s+(?P<en>(?:[^\s,.;:!?，。；：！？]+\s+){0,4}?)workflow(?![\w-])"
+    r"|(?:创建|新建|生成|搭建)(?P<zh>[^，,。；;！!？?\n]{0,16}?)\s*(?:工作流|workflow(?![\w-]))",
+    re.IGNORECASE,
+)
+_DELIVERABLE_RE = re.compile(r"\.(?:csv|json|xlsx?|txt|png|jpe?g|pdf|docx|pptx|md|parquet)(?![a-z0-9_])", re.I)
+
+
 def parse_workflow_create_request(message: str) -> dict[str, str] | None:
     """Return deterministic create arguments for an explicit chat request."""
     text = str(message or "").strip()
     lowered = text.lower()
     if not text or ("workflow" not in lowered and "工作流" not in text):
+        return None
+    # A long brief or a file deliverable is an analysis task for the model even
+    # when it describes its steps as a "workflow".
+    if len(text) > _MAX_FAST_CREATE_CHARS or _DELIVERABLE_RE.search(text):
         return None
     if any(token in text for token in ("不要创建", "别创建", "无需创建")):
         return None
@@ -125,8 +139,8 @@ def parse_workflow_create_request(message: str) -> dict[str, str] | None:
     # workflow tool. Do not silently replace it with the analysis template.
     if any(token in lowered or token in text for token in _CUSTOM_WORKFLOW_SIGNALS):
         return None
-    verb = next((item for item in _CREATE_VERBS if item in lowered), "")
-    if not verb:
+    match = _CREATE_WORKFLOW_RE.search(text)
+    if match is None:
         return None
 
     mode = "full_auto"
@@ -135,12 +149,10 @@ def parse_workflow_create_request(message: str) -> dict[str, str] | None:
     elif any(token in lowered for token in ("exception_review", "异常复核", "异常审核")):
         mode = "exception_review"
 
-    workflow_pos = lowered.find("workflow")
-    if workflow_pos < 0:
-        workflow_pos = text.find("工作流")
-    verb_pos = lowered.find(verb)
-    candidate = text[verb_pos + len(verb):workflow_pos].strip(" ：:，,。")
+    candidate = (match.group("en") if match.group("en") is not None else match.group("zh") or "")
+    candidate = candidate.strip(" ：:，,。")
     candidate = re.sub(r"^(?:一个|一套|新的?)\s*", "", candidate).strip()
+    candidate = re.sub(r"^(?:(?:a|an|the|new)(?:\s+|$))+", "", candidate, flags=re.IGNORECASE).strip()
     name = f"{candidate} Workflow" if candidate else "经营分析 Workflow"
     result = {
         "name": name,

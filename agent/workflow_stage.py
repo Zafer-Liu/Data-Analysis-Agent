@@ -57,6 +57,8 @@ _ALWAYS_AVAILABLE = frozenset({
     "task_get",
     "task_list",
     "task_update",
+    "export_query_result",
+    "verify_deliverables",
     "workspace_write_file",
     "workspace_edit_file",
     "workspace_delete_file",

@@ -213,6 +213,8 @@ TOOL_JOB_MIGRATION_PLAN: dict[str, ToolJobMigration] = {
         "keep synchronous while MAX_SEARCH_FILES remains low",
     ),
     "workspace_read_file": _KEEP_SYNC_READ,
+    "export_query_result": _KEEP_SYNC_WORKSPACE_WRITE,
+    "verify_deliverables": _KEEP_SYNC_READ,
     "workspace_write_file": _KEEP_SYNC_WORKSPACE_WRITE,
     "workspace_edit_file": _KEEP_SYNC_WORKSPACE_WRITE,
     "workspace_delete_file": _KEEP_SYNC_WORKSPACE_WRITE,

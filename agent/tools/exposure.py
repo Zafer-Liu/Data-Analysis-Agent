@@ -10,6 +10,8 @@ from copy import deepcopy
 import re
 
 from agent.activation import ActivationContext
+from agent.query_delivery import DELIVERY_TOOLS, requested_outputs
+from agent.web_intent import WEB_TOOLS, denied_web_tools, web_tools_for_turn
 
 from .registry import BUILTIN_TOOL_REGISTRY
 
@@ -214,6 +216,19 @@ def discover_tool_names_for_query(query: str) -> set[str]:
             discovered.add("list_feishu_bitable_tables")
         else:
             discovered.add("load_feishu_bitable")
+    # A mention of the tool name, an input filename, or a past discovery is
+    # not a fresh user request to write a query result.
+    discovered -= DELIVERY_TOOLS
+    targets = requested_outputs(query)
+    if targets:
+        discovered.add('verify_deliverables')
+        if any(not name.lower().endswith('.txt') for name in targets):
+            discovered.add('export_query_result')
+    discovered -= denied_web_tools(query)
+    web_tools = web_tools_for_turn(query)
+    discovered.update(web_tools)
+    if web_tools and re.search(r"工作区|工作目录|workspace|workdir", raw):
+        discovered.update({"workspace_glob", "workspace_grep", "workspace_read_file"})
     return discovered
 
 
@@ -231,21 +246,31 @@ def filter_tools_for_turn(
     teams_enabled: bool = False,
     include_mcp: bool = True,
     allowed_mcp_tools: frozenset[str] | set[str] | None = None,
+    preserve_tools: frozenset[str] | set[str] = frozenset(),
 ) -> list[dict]:
     """Return only tools useful for the current turn.
 
     Output-generation tools stay hidden unless their slash command is active.
     Data tools are hidden when no data source is connected, while knowledge,
     clarification, and confirm tools can still work.
+    ``preserve_tools`` are this request's own delivery grants: a Skill loaded
+    mid-turn cannot remove them, but source/workspace gates still apply.
     """
     policy_command = command or ""
     if activation is not None:
         # Skills never unlock command/action-gated tools. Internal actions keep
         # the existing confirm/revise guards while using a separate namespace.
         policy_command = activation.command_name or activation.internal_action
-    discovered = set(discovered_tools or ())
+    # A previous turn's research must not grant a network capability on a new request.
+    discovered = set(discovered_tools or ()) - WEB_TOOLS - DELIVERY_TOOLS
     if not policy_command and not trusted_skill:
         discovered |= discover_tool_names_for_query(user_message)
+    elif trusted_skill == "web-table":
+        discovered |= web_tools_for_turn(user_message)
+    elif not policy_command and trusted_skill in {'sql', 'data'}:
+        discovered |= DELIVERY_TOOLS & discover_tool_names_for_query(user_message)
+    preserve = set(preserve_tools or ())
+    discovered |= preserve
     allowed = BUILTIN_TOOL_REGISTRY.exposed_names(
         command=policy_command,
         has_data_source=has_data_source,
@@ -258,10 +283,12 @@ def filter_tools_for_turn(
         # always exposed; extra coordination tools remain useful without a
         # mounted workspace. CRUD actions still require discovery.
         allowed |= {"team_status", "team_delegate"}
+    denied = denied_web_tools(user_message)
+    allowed -= denied
     if skill_allowed_tools:
         # Intersection happens after normal source/workspace/command policy, so
         # a Skill can only reduce an already authorized set.
-        allowed &= set(skill_allowed_tools)
+        allowed &= set(skill_allowed_tools) | preserve
     deferred_count = sum(
         1
         for spec in BUILTIN_TOOL_REGISTRY.all()
@@ -276,7 +303,7 @@ def filter_tools_for_turn(
         log.debug("[tools] discovery  exposed=%d deferred=%d", len(allowed), deferred_count)
 
     filtered: list[dict] = []
-    selected_mcp = set(allowed_mcp_tools or ())
+    selected_mcp = set() if WEB_TOOLS.issubset(denied) else set(allowed_mcp_tools or ())
     for schema in tools:
         name = _tool_name(schema)
         if not name:

@@ -40,9 +40,9 @@ class ToolResultPolicy:
 
 _DEFAULT_RESULT_POLICY = ToolResultPolicy(2_000, 2_000, 40)
 _TOOL_RESULT_POLICIES = {
-    "get_schema": ToolResultPolicy(2_000, 2_000, 60),
-    "get_table_detail": ToolResultPolicy(3_000, 3_000, 60),
-    "query_data": ToolResultPolicy(2_000, 2_000, 20),
+    "get_schema": ToolResultPolicy(8_000, 8_000, 120),
+    "get_table_detail": ToolResultPolicy(6_000, 6_000, 100),
+    "query_data": ToolResultPolicy(10_000, 10_000, 150),
     "run_analysis": ToolResultPolicy(3_000, 3_000, 40),
     "profile_data": ToolResultPolicy(3_000, 3_000, 40),
     "clean_data": ToolResultPolicy(3_000, 3_000, 40),
@@ -54,12 +54,17 @@ _TOOL_RESULT_POLICIES = {
     "export_report": ToolResultPolicy(800, 800, 20),
     "generate_ppt": ToolResultPolicy(800, 800, 20),
     "generate_dashboard": ToolResultPolicy(800, 800, 20),
+    "browser_search": ToolResultPolicy(5_000, 5_000, 60),
+    "browse_webpage": ToolResultPolicy(5_000, 5_000, 80),
+    "browser_extract": ToolResultPolicy(5_000, 5_000, 80),
     "fetch_table": ToolResultPolicy(3_000, 3_000, 60),
     "browser_extract_tables": ToolResultPolicy(3_000, 3_000, 60),
 }
 
 
 def tool_result_policy(tool: str) -> ToolResultPolicy:
+    if str(tool or '').startswith('mcp__'):
+        return ToolResultPolicy(5_000, 5_000, 100)
     return _TOOL_RESULT_POLICIES.get(str(tool or ""), _DEFAULT_RESULT_POLICY)
 
 
@@ -75,13 +80,32 @@ def classify_tool_error(raw: Any, tool: str = "") -> str:
         return "sql_validation_error"
     if text.startswith("Chart failed:"):
         return "chart_generation_error"
-    if text.startswith("SQL Error:"):
-        if "no such column" in lower or "column" in lower and "not found" in lower:
-            return "field_not_found"
-        if "no such table" in lower or "table" in lower and "not found" in lower:
+    if text.startswith("SQL Error:") or "unsafe_sql:" in lower or "unknown_table:" in lower or "read_only:" in lower:
+        if "unknown or expired result_ref" in lower:
+            return "expired_result_ref"
+        if "exceeds bounded" in lower or "exceeds 20 mib" in lower or "too many cells for a snapshot" in lower:
+            return "query_result_too_large"
+        if "out of memory" in lower or "out_of_memory" in lower:
+            return "sql_out_of_memory"
+        if "unknown_table:" in lower or "no such table" in lower or ("table" in lower and "does not exist" in lower):
             return "table_not_found"
+        if "no such column" in lower or "column" in lower and "not found" in lower or "binder error" in lower and "column" in lower:
+            return "field_not_found"
+        if "unsafe_sql:" in lower:
+            if "function is not allowed" in lower:
+                return "sql_function_not_allowed"
+            if "catalog" in lower or "schema" in lower or "external" in lower:
+                return "sql_access_forbidden"
+            return "sql_validation_error"
+        if "read_only:" in lower:
+            return "sql_read_only_only"
         if "syntax" in lower or "parser" in lower:
             return "sql_syntax_error"
+        if text.startswith("SQL Error:"):
+            return "sql_execution_error"
+    if "unknown or expired result_ref" in lower:
+        return "expired_result_ref"
+    if text.startswith("SQL Error:"):
         return "sql_execution_error"
     if "no data source" in lower or "连接已断开" in text:
         return "datasource_disconnected"
@@ -157,6 +181,9 @@ class ToolResultEnvelope:
         }
         if self.tool == "query_data" and self.ok and query_diagnostics:
             data["query_diagnostics"] = query_diagnostics
+            # Keep the opaque full-frame handle visible even when the preview is trimmed.
+            if query_diagnostics.get('result_ref'):
+                readable = f"result_ref={query_diagnostics['result_ref']} (export_query_result) · {readable}"
         return (
             f"[TOOL_RESULT] {self.tool} {'OK' if self.ok else 'ERROR'}: {readable}\n"
             + json.dumps(data, ensure_ascii=False, default=str)

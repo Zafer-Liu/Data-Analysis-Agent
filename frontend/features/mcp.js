@@ -56,18 +56,19 @@ function onMcpTransportChange() {
 /* ── list ─────────────────────────────────────────────────────── */
 
 async function loadMcpServers() {
-  if (!window.BAA || !getUiIsland("mcp")) return;
   const vueMcp = getUiIsland("mcp");
-  vueMcp.setListStatus({ loading: true, err: "" });
+  vueMcp?.setListStatus({ loading: true, err: "" });
   try {
-    const res = await fetch("/api/mcp/servers");
+    // The sidebar starts before the lazy settings panel. It only needs counts.
+    const res = await fetch(vueMcp ? "/api/mcp/servers" : "/api/mcp/servers?summary=1");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const servers = data.servers || [];
-    vueMcp.setServers(servers);
-    vueMcp.setListStatus({ loading: false, err: "" });
+    vueMcp?.setServers(servers);
+    vueMcp?.setListStatus({ loading: false, err: "" });
     _updateMcpSidebarStatus(servers, data.bundled_resources_available !== false);
   } catch (e) {
-    vueMcp.setListStatus({ loading: false, err: e.message });
+    vueMcp?.setListStatus({ loading: false, err: e.message });
   }
 }
 
@@ -113,14 +114,41 @@ async function toggleMcpTools(serverId, _btn) {
   const willOpen = !server.toolsOpen;
   vueMcp.toggleToolsOpen(serverId);
   if (!willOpen) return; // 收起，不加载
-  if (server.tools && server.tools.length) return; // 已缓存
   vueMcp.setToolsLoading(serverId, true);
   try {
     const res  = await fetch(`/api/mcp/servers/${encodeURIComponent(serverId)}/tools`);
     const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "读取工具失败");
     vueMcp.setTools(serverId, data.tools || []);
   } catch (e) {
     vueMcp.setToolsErr(serverId, e.message);
+  }
+}
+
+async function saveMcpRead(serverId, tool, role) {
+  const ui = getUiIsland("mcp");
+  const policy = tool.acquisition;
+  if (!policy?.editable || ui.getServer(serverId)?.savingGrant) return;
+  const terms = policy.terms ?? policy.keywords.join("、");
+  const keywords = role === "data" ? terms.split(/[,，、]/).map(v => v.trim()).filter(Boolean) : [];
+  if (role && !await window.BAA.ui?.confirm?.({
+    title: "授权自动查询公开数据？",
+    message: `请核实 ${serverId} / ${tool.name} 只读且可信。授权后，本机对话可自动向该服务发送查询参数或公开链接，可能产生服务费用。不要授权写入、执行或访问私有数据的工具。`,
+  })) return;
+  ui.updateServer(serverId, { savingGrant: tool.name });
+  try {
+    const res = await fetch(`/api/mcp/servers/${encodeURIComponent(serverId)}/acquisition`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tool: tool.name, role, keywords, fingerprint: policy.fingerprint, confirm_read_only: !!role }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "请重新加载工具列表");
+    Object.assign(policy, { role: data.role, keywords: data.keywords, draft: data.role, terms: data.keywords.join("、") });
+    toast(role ? "已授权自动只读查询" : "已撤销自动查询授权", "info");
+  } catch (error) {
+    toast(`授权未更新：${error.message}`, "error");
+  } finally {
+    ui.updateServer(serverId, { savingGrant: "" });
   }
 }
 
@@ -139,8 +167,8 @@ async function addMcpServer() {
 
   if (!v.label)                           { vueMcp.setFormErr("请填写服务器名称"); return; }
   if (!isEdit && !v.id)                   { vueMcp.setFormErr("请填写服务器 ID");  return; }
-  if (!isEdit && !/^[a-zA-Z0-9_]+$/.test(v.id)) {
-    vueMcp.setFormErr("服务器 ID 只能包含字母、数字和下划线"); return;
+  if (!isEdit && (!/^[a-zA-Z0-9_-]+$/.test(v.id) || v.id.includes("__"))) {
+    vueMcp.setFormErr("服务器 ID 只能包含字母、数字、短横线和单下划线"); return;
   }
 
   const payload = { label: v.label, description: v.desc, transport: v.transport };
@@ -233,8 +261,10 @@ async function toggleMcpEnabled(serverId, enabled) {
   vueMcp.updateServer(serverId, { enabled });
   const action = enabled ? "enable" : "disable";
   try {
-    await fetch(`/api/mcp/servers/${encodeURIComponent(serverId)}/${action}`, { method: "POST" });
-    if (!enabled) setTimeout(loadMcpServers, 300); // 禁用后刷新状态
+    const res = await fetch(`/api/mcp/servers/${encodeURIComponent(serverId)}/${action}`, { method: "POST" });
+    if (!res.ok) throw new Error((await res.json()).error || "设置未生效");
+    vueMcp.updateServer(serverId, { tools: [], toolsOpen: false });
+    await loadMcpServers();
   } catch (e) {
     // 回滚
     vueMcp.updateServer(serverId, { enabled: !enabled });
@@ -620,6 +650,7 @@ function _syncMcpCallbacks() {
   getUiIsland("mcp").sync({
     onToggleEnabled: (id, enabled) => toggleMcpEnabled(id, enabled),
     onToggleTools:   (id) => toggleMcpTools(id, null),
+    onSaveRead: saveMcpRead,
     onOpenEdit: (id) => {
       const s = getUiIsland("mcp").getServer(id);
       if (s) openMcpEditForm(s);

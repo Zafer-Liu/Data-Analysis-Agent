@@ -109,6 +109,64 @@ class BudgetSpec:
         return dict(measurements)
 
 
+_CGROUP_MEMORY = (
+    ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.stat"),
+    ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes",
+     "/sys/fs/cgroup/memory/memory.stat"),
+)
+
+
+def available_memory_bytes():
+    """Memory this process can still allocate: the tighter of host and container headroom.
+
+    Inside a container the host figure is misleading, so a cgroup limit wins when
+    present. Reclaimable inactive page cache does not count as used, as in docker stats.
+    """
+    import psutil
+
+    candidates = [int(psutil.virtual_memory().available)]
+    for limit_path, usage_path, stat_path in _CGROUP_MEMORY:
+        try:
+            limit = Path(limit_path).read_text(encoding="ascii").strip()
+            usage = int(Path(usage_path).read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            continue
+        if limit.isdigit() and int(limit) < 1 << 60:
+            inactive = 0
+            try:
+                for line in Path(stat_path).read_text(encoding="ascii").splitlines():
+                    key, _, value = line.partition(" ")
+                    if key in {"inactive_file", "total_inactive_file"}:
+                        inactive = int(value)
+                        break
+            except (OSError, ValueError):
+                inactive = 0
+            candidates.append(max(0, int(limit) - max(0, usage - inactive)))
+        break
+    return min(candidates)
+
+
+_QUERY_RESERVE_BYTES = 192 << 20
+
+
+def query_memory_settings(duckdb_memory_bytes, temp_bytes, *, reserve_bytes=_QUERY_RESERVE_BYTES):
+    """Return (memory_limit, max_temp_directory_size) for one DuckDB query.
+
+    Spill files can sit on a memory-backed mount (tmpfs in a container) and then
+    count against the same cgroup limit as the process. Bound buffer and spill
+    together by the memory actually available now, so an oversized query fails
+    with a DuckDB out-of-memory error instead of the container killing the process.
+    """
+    memory_cap, spill_cap = int(duckdb_memory_bytes), int(temp_bytes)
+    try:
+        available = int(available_memory_bytes())
+    except Exception:
+        return memory_cap, spill_cap
+    memory = max(64 << 20, min(memory_cap, available // 2))
+    spill = max(0, min(spill_cap, available - memory - int(reserve_bytes)))
+    return memory, spill
+
+
 def process_identity(pid=None):
     import psutil
     process = psutil.Process(pid or os.getpid())

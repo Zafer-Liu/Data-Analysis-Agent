@@ -34,6 +34,7 @@ class ToolInvocationPolicy:
     explicit_request_tools: frozenset[str] = frozenset()
     workflow_approved_tools: frozenset[str] = frozenset()
     parent: "ToolInvocationPolicy | None" = None
+    denied_tools: frozenset[str] = frozenset()
 
     def child(self, **restrictions) -> "ToolInvocationPolicy":
         """Derive narrower capability policy; every parent is still checked."""
@@ -72,6 +73,8 @@ def authorize_tool_invocation(
     arguments = args if args is not None else {}
     if policy.parent is not None:
         authorize_tool_invocation(name, arguments, policy=policy.parent, registry=registry)
+    if name in policy.denied_tools:
+        raise ToolAuthorizationError(name, "capability_denied", "disabled for the current request")
     spec = registry.get(name)
     action = str(arguments.get("action") or ("get" if name == "agent_task" else "")).strip().lower()
     if spec is not None and name == "agent_task":

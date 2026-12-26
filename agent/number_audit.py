@@ -146,12 +146,18 @@ def collect_number_evidence(messages) -> tuple[list[str], list[str]]:
             content = message.get("content") or ""
             envelope, name = _decode_envelope(content)
             name = name or str(message.get("name") or call_names.get(message.get("tool_call_id"), ""))
-            if name in _COORDINATION_TOOLS:
+            if name in _COORDINATION_TOOLS or name == "browser_search" or name.startswith('mcp__'):
                 continue
             if envelope is not None and envelope.get("type") == "tool_result":
                 if envelope.get("ok") is not True:
                     continue
                 data = envelope.get("data", "")
+                if name in {"fetch_table", "browser_extract_tables"}:
+                    # Candidate samples can come from a rejected table, not the analysis source.
+                    if isinstance(data, dict) and data.get("preview_only"):
+                        continue
+                    if isinstance(data, str) and re.search(r'"registered"\s*:\s*false', data[:200]):
+                        continue
                 evidence_texts.append(data if isinstance(data, str) else json.dumps(data, ensure_ascii=False))
             elif not str(content).startswith(("ERROR:", "[ARG ERROR]", "[SYSTEM BLOCK]")):
                 evidence_texts.append(str(content))

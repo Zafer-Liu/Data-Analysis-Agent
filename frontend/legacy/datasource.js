@@ -11,7 +11,7 @@ const state = window.BAA.state;
 let warehouseDeleteBusy = false;
 let computeSourceRefresh = 0;
 
-async function refreshComputeSources({ source_id } = {}) {
+async function refreshSessionSources({ source_id } = {}) {
   const generation = ++computeSourceRefresh;
   const sid = state.SID;
   const workspaceId = state.workspace_id || state.workspaceId || state.workspace?.workspace_id || "";
@@ -25,8 +25,8 @@ async function refreshComputeSources({ source_id } = {}) {
     if (generation === computeSourceRefresh && sid === state.SID) toast(requestErrorMessage(error));
   }
 }
-eventBus.on("compute:dataset-activated", refreshComputeSources);
-eventBus.on("compute:source-activated", refreshComputeSources);
+eventBus.on("compute:dataset-activated", refreshSessionSources);
+eventBus.on("compute:source-activated", refreshSessionSources);
 
 // ── Type icon map ──────────────────────────────────────────────────────────
 const TYPE_ICON = {
@@ -65,7 +65,7 @@ function renderSourceList(sources) {
   ul.innerHTML = sources
     .map((src) => {
       const icon = TYPE_ICON[src.type] || "📁";
-      const label = TYPE_LABEL[src.type] || src.type;
+      const label = src.origin === "mcp" ? "MCP" : TYPE_LABEL[src.type] || src.type;
       const activeClass = src.active ? " source-item--active" : "";
       const toggleTitle = src.active ? "点击取消激活" : "点击激活此数据源";
       return `
@@ -77,8 +77,8 @@ function renderSourceList(sources) {
           </button>
           <span class="source-item-icon">${icon}</span>
           <span class="source-item-info">
-            <span class="source-item-name" title="${src.name}">${src.name}</span>
-            <span class="source-item-type">${label}${src.active ? " · 已激活" : " · 未激活"}</span>
+            <span class="source-item-name" title="${escAttr(src.name)}">${esc(src.name)}</span>
+            <span class="source-item-type">${esc(label)}${src.active ? " · 已激活" : " · 未激活"}</span>
           </span>
           <button class="source-item-btn source-item-btn--remove" data-sid="${src.id}" title="移除此数据源">✕</button>
         </li>`;
@@ -897,6 +897,7 @@ async function connectAPI() {
 
 export {
   setSrc,
+  refreshSessionSources,
   renderSourceList,
   onSourcesUpdated,
   loadDatasourceConfigs,

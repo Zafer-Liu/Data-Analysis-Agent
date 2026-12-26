@@ -66,8 +66,8 @@ export function mountMcpUi() {
   function _renderServerCard(s) {
     const icon = STATUS_ICON[s.status] || "⚪";
     const toolCount = s.tool_count != null ? `${s.tool_count} 个工具` : "";
-    const canShowTools = s.status === "connected" && s.tool_count > 0;
-    const showConnect = s.status !== "connected" && s.status !== "connecting";
+    const canShowTools = s.enabled && s.status === "connected" && s.tool_count > 0;
+    const showConnect = s.enabled && s.status !== "connected" && s.status !== "connecting";
 
     // ── Row 1: icon + name + id badge + transport ──────────────────
     const metaRow = h("div", { style: "display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0" }, [
@@ -175,7 +175,36 @@ export function mountMcpUi() {
         if (params.length) {
           toolChildren.push(h("div", { class: "mcp-tool-params" }, params));
         }
-        return h("div", { class: "mcp-tool-item" }, toolChildren);
+        const policy = t.acquisition;
+        if (policy?.reason) {
+          toolChildren.push(h("div", { class: "mcp-tool-desc" }, `不可自动调用：${policy.reason}`));
+        } else if (policy?.editable) {
+          const key = `${s.server_id}:${t.name}:${policy.fingerprint}`;
+          const active = policy.role || "";
+          const draft = policy.draft ?? active;
+          const saving = s.savingGrant === t.name;
+          const names = { data: "专业数据", search: "公开搜索", reader: "网页读取" };
+          toolChildren.push(h("div", { class: "mcp-read-policy", key }, [
+            h("label", ["自动取数", h("select", {
+              value: draft, disabled: !!s.savingGrant, "aria-label": `${t.name} 自动取数用途`,
+              onChange(e) { policy.draft = e.target.value; _renderList(); },
+            }, [h("option", { value: "" }, "不允许"),
+              ...Object.entries(names).map(([value, label]) => h("option", { value }, label))])]),
+            draft === "data" ? h("input", {
+              type: "text", placeholder: "匹配词，如 汇率、外汇", maxlength: 327,
+              "aria-label": `${t.name} 匹配词，用逗号分隔`, disabled: !!s.savingGrant,
+              value: policy.terms ?? policy.keywords.join("、"),
+              onInput(e) { policy.terms = e.target.value; },
+            }) : null,
+            h("button", {
+              type: "button", class: "btn-sm btn-sm-ghost",
+              disabled: !!s.savingGrant || (!active && !draft),
+              onClick: () => callbacks.onSaveRead?.(s.server_id, t, draft),
+            }, saving ? "保存中…" : !active ? "授权只读" : draft ? "更新授权" : "撤销授权"),
+            h("span", { class: "mcp-tool-desc", role: "status" }, active ? `已授权：${names[active]}` : "未授权"),
+          ]));
+        }
+        return h("div", { class: "mcp-tool-item", key: t.name }, toolChildren);
       }));
     }
     return h("div", { class: "mcp-tool-list", style: "display:flex" }, content);
@@ -345,7 +374,7 @@ export function mountMcpUi() {
     const oldMap = {};
     state.servers.forEach(s => { oldMap[s.server_id] = s; });
     state.servers = (servers || []).map(s => {
-      const old = oldMap[s.server_id];
+      const old = s.enabled && s.status === "connected" ? oldMap[s.server_id] : null;
       return {
         ...s,
         toolsOpen: old ? old.toolsOpen : false,

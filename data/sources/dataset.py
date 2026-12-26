@@ -5,6 +5,7 @@ import datetime as dt
 from contextlib import ExitStack, nullcontext
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -45,18 +46,70 @@ def snapshot_scan_sql(handle, table_name=None, *, files=None):
     return f"read_parquet([{quoted}], hive_partitioning=false, union_by_name=false)"
 
 
-_SAFE_ANONYMOUS = {"regexp_matches", "regexp_replace", "regexp_extract", "regexp_extract_all", "regexp_full_match",
-                   "date_diff", "date_part", "date_trunc", "strftime", "strptime", "try_strptime", "epoch", "epoch_ms",
-                   "quantile_cont", "quantile_disc", "approx_quantile", "approx_count_distinct", "median", "mode",
-                   "corr", "covar_pop", "covar_samp", "stddev", "stddev_pop", "stddev_samp", "variance", "var_pop", "var_samp",
-                   "isfinite", "isinf", "isnan", "greatest", "least", "typeof", "round", "ceil", "ceiling", "floor",
-                   "trim", "ltrim", "rtrim", "length", "char_length", "lower", "upper", "replace", "concat", "concat_ws",
-                   "substring", "substr", "split_part", "string_split", "list_value", "list_contains", "array_length",
-                   "count_if", "sum", "avg", "min", "max", "count", "first", "last", "arg_min", "arg_max"}
+# Defense-in-depth only: engine connections already enforce enable_external_access=false,
+# lock allowed_paths to trusted Parquet shards, and disable extension auto-install/load.
+# We block IO/admin/write functions by name rather than a tiny positive allowlist so
+# ordinary scalar/aggregate/date/JSON analytics functions are not rejected.
+_FORBIDDEN_FUNC_PREFIXES = (
+    "read_", "write_", "copy_", "duckdb_", "pragma_", "http_", "s3_", "gcs_", "azure_",
+    "sqlite_", "postgres_", "mysql_",
+)
+_FORBIDDEN_FUNC_NAMES = {
+    "glob", "getenv", "query", "query_table", "which_secret", "current_setting", "set_config",
+    "nextval", "setval", "checkpoint", "force_checkpoint", "install", "load", "attach", "detach",
+}
+_LOCAL_SCHEMA_NAMES = frozenset({"main", "memory", "temp", "pg_temp"})
+_SHOW_COLUMNS_RE = re.compile(
+    r'^\s*SHOW\s+COLUMNS\s+(?:FROM|IN)\s+((?:"(?:[^"]|"")+"|`[^`]+`|[A-Za-z_][\w$]*))\s*;?\s*$',
+    re.IGNORECASE,
+)
+_METADATA_PREFIX_RE = re.compile(r'^\s*(?:DESCRIBE\b|SHOW\b)', re.IGNORECASE)
+
+
+def normalize_metadata_sql(sql):
+    """Normalize simple metadata spellings to a structured AST form (DESCRIBE)."""
+    text = str(sql or "").strip()
+    match = _SHOW_COLUMNS_RE.match(text)
+    if match:
+        return f"DESCRIBE {match.group(1)}"
+    return text
+
+
+def is_metadata_sql(sql):
+    return bool(_METADATA_PREFIX_RE.match(normalize_metadata_sql(sql)))
+
+
+def _validate_snapshot_functions(tree, exp):
+    try:
+        check_duckdb_table_access(tree, exp, read_only=True)
+    except ValueError as exc:
+        raise ImportFailure("unsafe_sql", str(exc)) from exc
+    for node in tree.find_all(exp.Func):
+        label = (str(node.name or "") or str(node.sql_name() or "")).casefold()
+        if label in _FORBIDDEN_FUNC_NAMES or label.startswith(_FORBIDDEN_FUNC_PREFIXES):
+            raise ImportFailure("unsafe_sql", f"Function is not allowed in snapshot read-only queries: {label}")
+
+
+def _validate_snapshot_tables(tree, exp, tables, *, allow_ctes=True):
+    known = {str(name).casefold() for name in tables}
+    ctes = {cte.alias_or_name.casefold() for cte in tree.find_all(exp.CTE)} if allow_ctes else set()
+    for table in tree.find_all(exp.Table):
+        if not isinstance(table.this, exp.Identifier) or table.this.args.get("is_string"):
+            raise ImportFailure("unsafe_sql", "External or computed table sources are forbidden")
+        catalog = table.args.get("catalog")
+        if catalog is not None and str(getattr(catalog, "name", catalog)).casefold():
+            raise ImportFailure("unsafe_sql", "External catalog references are forbidden")
+        db = table.args.get("db")
+        if db is not None:
+            db_name = str(getattr(db, "name", db)).casefold()
+            if db_name not in _LOCAL_SCHEMA_NAMES:
+                raise ImportFailure("unsafe_sql", f"Non-local schema reference is forbidden: {table.name}")
+        if table.name.casefold() not in known | ctes:
+            raise ImportFailure("unknown_table", f"Unknown snapshot table: {table.name}")
 
 
 def validate_snapshot_query(sql, tables):
-    """Fail closed on parse failures, writes, external scans and unknown UDFs."""
+    """Fail closed on parse failures, writes, external scans and unknown tables."""
     import sqlglot
     from sqlglot import exp
     try:
@@ -66,26 +119,37 @@ def validate_snapshot_query(sql, tables):
     if len(statements) != 1 or not isinstance(statements[0], exp.Query):
         raise ImportFailure("read_only", "Snapshot queries must contain one SELECT/CTE/set query")
     tree = statements[0]
-    try:
-        check_duckdb_table_access(tree, exp, read_only=True)
-    except ValueError as exc:
-        raise ImportFailure("unsafe_sql", str(exc)) from exc
-    for node in tree.find_all(exp.Anonymous):
-        if node.name.casefold() not in _SAFE_ANONYMOUS:
-            raise ImportFailure("unsafe_sql", f"Function is not in the snapshot read-only allowlist: {node.name}")
-    known = {str(name).casefold() for name in tables}
-    ctes = {cte.alias_or_name.casefold() for cte in tree.find_all(exp.CTE)}
-    for table in tree.find_all(exp.Table):
-        if not isinstance(table.this, exp.Identifier) or table.this.args.get("is_string") or table.args.get("db") or table.args.get("catalog"):
-            raise ImportFailure("unsafe_sql", "External/catalog/table-function scans are forbidden")
-        if table.name.casefold() not in known | ctes:
-            raise ImportFailure("unknown_table", f"Unknown snapshot table: {table.name}")
-    # Built-in functions with specialized nodes can also perform external IO.
-    for node in tree.find_all(exp.Func):
-        label = str(node.sql_name()).casefold()
-        if any(part in label for part in ("read_", "scan", "http", "sqlite", "postgres", "mysql", "glob", "getenv", "query", "secret", "extension")):
-            raise ImportFailure("unsafe_sql", f"External function is forbidden: {label}")
+    _validate_snapshot_functions(tree, exp)
+    _validate_snapshot_tables(tree, exp, tables)
     return tree
+
+
+def validate_snapshot_metadata_query(sql, tables):
+    """Validate DESCRIBE / SHOW TABLES and return the exact SQL string to execute."""
+    import sqlglot
+    from sqlglot import exp
+    normalized = normalize_metadata_sql(sql)
+    try:
+        statements = [node for node in sqlglot.parse(normalized, read="duckdb", error_level=sqlglot.ErrorLevel.RAISE) if node is not None]
+    except Exception as exc:
+        raise ImportFailure("unsafe_sql", "Metadata SQL could not be parsed") from exc
+    if len(statements) != 1 or not isinstance(statements[0], (exp.Describe, exp.Show)):
+        raise ImportFailure("read_only", "Only DESCRIBE of a table/query or SHOW TABLES is supported")
+    stmt = statements[0]
+    if isinstance(stmt, exp.Describe):
+        target = stmt.args.get("this")
+        if isinstance(target, exp.Table):
+            _validate_snapshot_functions(stmt, exp)
+            _validate_snapshot_tables(stmt, exp, tables, allow_ctes=False)
+            return normalized
+        if isinstance(target, exp.Query):
+            inner_sql = target.sql(dialect="duckdb")
+            validate_snapshot_query(inner_sql, tables)
+            return f"DESCRIBE {inner_sql}"
+        raise ImportFailure("read_only", "DESCRIBE supports a registered table or a SELECT query")
+    if str(stmt.args.get("this") or "").strip().upper() != "TABLES" or stmt.args.get("from") or stmt.args.get("db"):
+        raise ImportFailure("read_only", "Only SHOW TABLES is supported for workspace metadata")
+    return "SHOW TABLES"
 
 
 def _partition_constraints(tree, tables):
@@ -347,7 +411,7 @@ class DatasetDataSource(DataSource):
         limits = _budget(values)
         tree = validate_snapshot_query(sql, self.list_tables())
         self._check_precision(tree)
-        from infrastructure.resource_budget import ResourceCoordinator
+        from infrastructure.resource_budget import ResourceCoordinator, query_memory_settings
         import uuid
         reservation = limits.to_dict()
         reservation.update(max_input_bytes=1, max_output_bytes=1)
@@ -385,9 +449,10 @@ class DatasetDataSource(DataSource):
             watcher.start()
             reader = None
             try:
+                memory_limit, temp_limit = query_memory_settings(limits.duckdb_memory_bytes, limits.temp_bytes)
                 self._conn.execute(f"SET threads={limits.threads}")
-                self._conn.execute(f"SET memory_limit='{limits.duckdb_memory_bytes}B'")
-                self._conn.execute(f"SET max_temp_directory_size='{limits.temp_bytes}B'")
+                self._conn.execute(f"SET memory_limit='{memory_limit}B'")
+                self._conn.execute(f"SET max_temp_directory_size='{temp_limit}B'")
                 # DuckDB exposes a row-count fetch size. Fixed result widths or
                 # observed immutable row bounds choose it; unproved variable
                 # expressions use one row and retain monitored RSS enforcement.
@@ -435,6 +500,20 @@ class DatasetDataSource(DataSource):
 
     def legacy_bounded_frame(self, sql, *, budget=None, cancel=None):
         import pyarrow as pa
+        if is_metadata_sql(sql):
+            meta_sql = validate_snapshot_metadata_query(sql, self.list_tables())
+            with self._lock:
+                if self._closed:
+                    raise ImportFailure("source_closed", "Dataset source has been closed")
+                reader = self._conn.execute(meta_sql).to_arrow_reader(batch_size=1024)
+                try:
+                    batches = list(reader)
+                finally:
+                    reader.close()
+                table = pa.Table.from_batches(batches) if batches else pa.table({})
+                if len(table) > 100000:
+                    table = table.slice(0, 100000)
+                return table.to_pandas(types_mapper=pd.ArrowDtype)
         values = (_budget(budget) if budget is not None else self.budget).to_dict()
         values['max_rows'] = min(values['max_rows'], 100000)
         values['max_output_bytes'] = min(values['max_output_bytes'], 64 << 20)
