@@ -2,6 +2,12 @@
 
 All notable changes to Business Analytics Agent are documented in this file.
 
+## [1.7.2](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.7.1...v1.7.2) (2026-12-26)
+
+### Bug Fixes
+
+* **security:** restrict remote access and harden MCP/proxy endpoints ([01c4089](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/01c40892f009bee56120319eed860a95c2863777))
+
 ## [1.7.1](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.7.0...v1.7.1) (2026-12-23)
 
 ### Bug Fixes
