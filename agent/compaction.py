@@ -379,12 +379,15 @@ def apply_tool_result_budget(
     *,
     per_result_cap: int = _TRIM_TOOL_RESULT_CAP,
     aggregate_cap: int = _TOOL_RESULT_AGGREGATE_CAP,
+    protect_recent_tools: int = 4,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
     """Apply deterministic per-result and aggregate tool-result budgets.
 
     Artifact-backed results are safe to shorten because their stable URI remains
-    in the preview. Non-recoverable results are only shortened when the whole
-    payload still exceeds the aggregate cap.
+    in the preview. Recent tool results (the last ``protect_recent_tools``) and
+    explicit ``read_tool_result`` page reads are protected from truncation so
+    fresh query outputs reach the model intact. Non-recoverable results are only
+    shortened when the whole payload still exceeds the aggregate cap.
     """
     from agent.tools.results import (
         extract_tool_result_references,
@@ -396,16 +399,21 @@ def apply_tool_result_budget(
         index for index, message in enumerate(bounded)
         if message.get("role") == "tool" and isinstance(message.get("content"), str)
     ]
+    protected_indexes = set(tool_indexes[-max(0, int(protect_recent_tools)):]) if protect_recent_tools > 0 else set()
+    for index in tool_indexes:
+        if str(bounded[index].get("content") or "").startswith("[TOOL_RESULT] read_tool_result "):
+            protected_indexes.add(index)
+    trimmable_indexes = [index for index in tool_indexes if index not in protected_indexes]
     trimmed = 0
     original_chars = sum(len(str(bounded[index].get("content") or "")) for index in tool_indexes)
     fair_share_cap = max(
         240,
-        min(per_result_cap, aggregate_cap // max(1, len(tool_indexes))),
+        min(per_result_cap, aggregate_cap // max(1, len(trimmable_indexes))),
     )
 
-    # First shorten recoverable large results. The truncation helper preserves
-    # artifact URIs, and applying it repeatedly is idempotent.
-    for index in tool_indexes:
+    # First shorten older recoverable large results. The truncation helper
+    # preserves artifact URIs, and applying it repeatedly is idempotent.
+    for index in trimmable_indexes:
         content = str(bounded[index].get("content") or "")
         if (
             len(content) > fair_share_cap
@@ -420,12 +428,12 @@ def apply_tool_result_budget(
     def current_total() -> int:
         return sum(len(str(bounded[index].get("content") or "")) for index in tool_indexes)
 
-    # If aggregate content is still too large, trim the largest messages first.
-    # Prefer recoverable messages, then use deterministic truncation as a safety
-    # valve for non-recoverable content.
+    # If aggregate content is still too large, trim older largest messages
+    # first. Prefer recoverable messages, then use deterministic truncation as
+    # a safety valve for older non-recoverable content.
     if current_total() > aggregate_cap:
         ordered = sorted(
-            tool_indexes,
+            trimmable_indexes,
             key=lambda index: (
                 not bool(extract_tool_result_references(str(bounded[index].get("content") or ""))),
                 -len(str(bounded[index].get("content") or "")),
@@ -765,30 +773,46 @@ def _estimate_history_tokens(history: List[Dict], chars_per_token: float = 3.5) 
     return max(1, int(total_chars / chars_per_token))
 
 
-def trim_oversized_tool_results(history: List[Dict]) -> Tuple[List[Dict], int]:
-    """Rule-based trim: truncate tool result messages that exceed _TRIM_TOOL_RESULT_CAP.
+def trim_oversized_tool_results(
+    history: List[Dict],
+    *,
+    protect_recent_tools: int = 4,
+    cap: int = _TRIM_TOOL_RESULT_CAP,
+) -> Tuple[List[Dict], int]:
+    """Rule-based trim: truncate older tool result messages that exceed ``cap``.
 
-    This is a cheap, zero-LLM operation that runs in the 60–70% context zone
-    BEFORE semantic compaction is considered.  It only shrinks bulky tool
-    results (large query outputs, profile text) and leaves all other messages
-    intact, so the agent retains full structural context.
+    This is a cheap, zero-LLM operation that trims only older bulky tool
+    results (large query outputs, profile text) while keeping the most recent
+    ``protect_recent_tools`` tool messages and explicit ``read_tool_result``
+    page reads verbatim so the model never loses fresh evidence.
 
     Returns:
         (trimmed_history, n_trimmed) — n_trimmed is the number of messages that
         were actually shortened (useful for logging).
     """
+    tool_indexes = [
+        idx for idx, msg in enumerate(history)
+        if msg.get("role") == "tool" and isinstance(msg.get("content"), str)
+    ]
+    protected = (
+        set(tool_indexes[-max(0, int(protect_recent_tools)):])
+        if protect_recent_tools > 0 else set()
+    )
     trimmed = []
     n_trimmed = 0
-    for msg in history:
-        if msg.get("role") == "tool":
+    for idx, msg in enumerate(history):
+        if idx not in protected and msg.get("role") == "tool":
             raw = msg.get("content", "")
-            if isinstance(raw, str) and len(raw) > _TRIM_TOOL_RESULT_CAP:
+            if (
+                isinstance(raw, str)
+                and len(raw) > cap
+                and not raw.startswith("[TOOL_RESULT] read_tool_result ")
+                and "[result truncated for history," not in raw
+            ):
                 from agent.tools.results import truncate_tool_result_preserving_refs
                 msg = {
                     **msg,
-                    "content": truncate_tool_result_preserving_refs(
-                        raw, _TRIM_TOOL_RESULT_CAP,
-                    ),
+                    "content": truncate_tool_result_preserving_refs(raw, cap),
                 }
                 n_trimmed += 1
         trimmed.append(msg)

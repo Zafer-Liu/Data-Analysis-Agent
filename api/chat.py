@@ -994,6 +994,12 @@ def chat_stream(sid: str):
         or d.get("user_id")
         or "local-default"
     ).strip()[:200]
+    req_model_id = str(d.get("model_id") or "").strip()
+    if req_model_id and config_manager.get_config(req_model_id):
+        from infrastructure.paths import is_cloud_managed_runtime
+
+        if not is_cloud_managed_runtime() or config_manager.is_hosted_provider(req_model_id):
+            sess.model_provider = req_model_id
     selected_provider = sess.model_provider or config_manager.get_default_provider()
     hosted_model = config_manager.get_hosted_model(selected_provider or "")
     # Cloud / desktop modes: use authenticated user and enforce token quota
@@ -1285,6 +1291,7 @@ def chat_stream(sid: str):
                 "query_data", "create_analysis_table", "delete_analysis_tables",
                 "run_analysis", "profile_data", "clean_data",
                 "export_excel", "export_report", "generate_ppt", "generate_dashboard",
+                "export_query_result", "verify_deliverables",
                 "workspace_read_file", "workspace_write_file", "workspace_edit_file",
                 "workspace_delete_file", "workspace_move_file", "workspace_bash",
                 "task_create", "task_update", "team_create",
@@ -1304,6 +1311,8 @@ def chat_stream(sid: str):
                 "profile_data": "数据概况结果",
                 "clean_data": "数据清洗结果",
                 "export_excel": "Excel 导出结果",
+                "export_query_result": "查询结果导出",
+                "verify_deliverables": "交付文件核对",
                 "export_report": "报告生成结果",
                 "generate_ppt": "PPT 生成结果",
                 "generate_dashboard": "看板生成结果",
@@ -1471,7 +1480,8 @@ def chat_stream(sid: str):
                     raw_stream_error = str(
                         event.get("message") or "Conversation failed"
                     )
-                    turn_limit = str(event.get("code") or "") in TURN_LIMIT_ERROR_CODES
+                    turn_limit = (str(event.get("code") or "") in TURN_LIMIT_ERROR_CODES
+                                  or event.get("code") == "delivery_incomplete")
                     if hosted_model and not turn_limit:
                         log.warning(
                             "[hosted-models] upstream stream failed sid=%s provider=%s",

@@ -69,8 +69,12 @@ from .teams.review import (
 from .tools.results import (
     make_tool_result, persist_large_tool_result, read_tool_result_artifact,
     read_evidence_claim, _load_evidence_claim, classify_tool_error,
+    extract_tool_result_references, load_tool_result_artifact,
 )
+from .query_delivery import DELIVERY_TOOLS, QueryDelivery, requested_outputs
 from .tools.parallel import should_parallelize_batch
+from .tools.registry import ToolSpec
+from .tools.mcp_tables import MCPIntake
 from .number_audit import (
     NUMBER_EVIDENCE_TOOLS,
     audit_report_numbers,
@@ -84,7 +88,10 @@ from .tools.workspace import (
     WorkspaceToolService,
     structured_output,
 )
-from .tools.web import browse_webpage, _validate_url
+from .acquisition import AcquisitionRoute
+from .web_intent import WEB_TOOLS, denied_web_tools, web_intent
+from .tools.web import browse_webpage
+from .tools.web_tables import WebTableIntake
 from .tools.browser import (
     browser_search, browser_navigate, browser_click, browser_fill,
     browser_extract, browser_extract_tables, browser_screenshot,
@@ -97,7 +104,7 @@ from .mcp_manager  import get_mcp_manager
 from data.workspace import workspace_manager
 from .compaction   import (
     adaptive_safety_margin,
-    apply_tool_result_budget, compaction_circuit_open, compaction_threshold,
+    compaction_circuit_open, compaction_threshold,
     estimate_payload_tokens_with_anchor, record_compaction_result,
     record_payload_usage,
     should_compact_history, compact_history,
@@ -105,8 +112,10 @@ from .compaction   import (
 )
 from .retry        import (
     call_with_retry as _call_with_retry,
+    is_bad_request as _is_bad_request,
     is_context_length_error as _is_context_length_error,
     is_retryable as _is_retryable,
+    relax_tool_choice as _relax_tool_choice,
 )
 from .validate     import (
     normalize_ask_user_args as _normalize_ask_user_args,
@@ -320,6 +329,9 @@ _REQUIRED_SUCCESSFUL_SKILL_TOOLS = {
     "ab-test-analysis": frozenset({"run_analysis"}),
     "regression": frozenset({"run_analysis"}),
 }
+# Skills active at turn start that never get a query-file delivery contract:
+# non-bundled ("") Skills, output commands, workflows and web acquisition.
+_NO_DELIVERY_SKILLS = frozenset({"", "export", "report", "ppt", "dashboard", "workflow", "web-table"})
 
 
 def _missing_required_skill_tools(
@@ -624,7 +636,10 @@ def _sql_validation_event(name: str, args: Dict[str, Any], allowed_roots, worksp
     if not sql:
         return None
     roots = list(workspace_auth.allowed_roots) if workspace_auth is not None else allowed_roots
-    result = _validate_sql_structured(sql, allowed_roots=roots, dialect=dialect, strict=True)
+    result = _validate_sql_structured(
+        sql, allowed_roots=roots, dialect=dialect, strict=True,
+        allow_metadata=(name == "query_data"),
+    )
     return {
         "status": result.status,
         "message": result.message,
@@ -673,7 +688,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
     # ceiling so one member cannot monopolize a turn, while still allowing
     # substantive investigation and review.
     TEAM_MEMBER_MAX_TOOL_CALLS = 100
-    DELEGATED_TIMEOUT_SECONDS = 300
+    DELEGATED_TIMEOUT_SECONDS = 600
 
     # Approximate chars-per-token ratio for fast estimation (conservative)
     _CHARS_PER_TOKEN = 3.5
@@ -1049,6 +1064,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
     def _build_invocation_policy(
         self, *, activation=None, trusted_skill="", skill_allowed_tools=None,
         user_message="", discovered_tools=(), teams_enabled=False, allowed_mcp_tools=(),
+        mcp_specs=None, blocked_tools=frozenset(),
     ) -> ToolInvocationPolicy:
         # User-message discovery is server interpretation of this request. A
         # previously discovered capability or a model argument cannot confirm it.
@@ -1061,12 +1077,13 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         return ToolInvocationPolicy(
             activation=trusted_activation, trusted_skill=trusted_skill,
             skill_allowed_tools=(frozenset(skill_allowed_tools) if skill_allowed_tools is not None else None),
-            discovered_tools=frozenset(discovered_tools or ()) | frozenset(requested),
+            discovered_tools=(frozenset(discovered_tools or ()) - WEB_TOOLS) | requested,
+            denied_tools=denied_web_tools(user_message) | blocked_tools,
             has_data_source=bool(getattr(self, "_all_sources", ()) or getattr(self, "data_source", None)),
             has_workspace=self._workspace_runtime() is not None,
             has_runtime=True, teams_enabled=teams_enabled,
             allowed_mcp_tools=frozenset(allowed_mcp_tools or ()),
-            mcp_specs=getattr(self, "_mcp_tool_specs", None),
+            mcp_specs=mcp_specs if mcp_specs is not None else getattr(self, "_mcp_tool_specs", None),
             explicit_request_tools=frozenset(requested) | frozenset(getattr(self, "_explicit_request_tools", ())),
             workflow_approved_tools=frozenset(getattr(self, "_workflow_approved_tools", ())),
             parent=parent,
@@ -1283,6 +1300,55 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             (record or {}).get("result_artifact") or {}
         )
 
+    def _collect_persisted_number_evidence(self, messages: list[dict], *, limit: int = 20) -> list[str]:
+        """Recover full stored tool-result text for trimmed historical tool messages.
+
+        Prevents the numeric provenance gate from rejecting legitimate earlier
+        metrics solely because context trimming shortened their inline preview.
+        Enforces strict session/workspace scope matching.
+        """
+        runtime = self._workspace_runtime()
+        workspace_root = (
+            workspace_manager.root_for_workspace(self._workspace_id)
+            if self._workspace_id else None
+        )
+        expected_workspace = str(self._workspace_id or "")
+        expected_session = str(self._session_id or "")
+        seen: set[str] = set()
+        recovered: list[str] = []
+        for message in messages:
+            if len(recovered) >= limit:
+                break
+            if not isinstance(message, dict) or message.get("role") != "tool":
+                continue
+            content = str(message.get("content") or "")
+            if "[result truncated for " not in content:
+                continue
+            for ref in extract_tool_result_references(content):
+                if len(recovered) >= limit:
+                    break
+                if not ref.startswith("artifact://tool-result/tr_"):
+                    continue
+                artifact_id = ref.rsplit("/", 1)[-1]
+                if artifact_id in seen:
+                    continue
+                seen.add(artifact_id)
+                record = load_tool_result_artifact(
+                    artifact_id,
+                    runtime=runtime,
+                    workspace_root=workspace_root,
+                )
+                if not record:
+                    continue
+                if str(record.get("workspace_id") or "") != expected_workspace:
+                    continue
+                if expected_session and str(record.get("session_id") or "") != expected_session:
+                    continue
+                data = record.get("data")
+                if data is not None and str(data).strip():
+                    recovered.append(str(data))
+        return recovered
+
     def _make_execution_tool_result(self, name, raw, **kwargs):
         self._execution_checkpoint()
         parents = kwargs.pop("parent_claim_ids", None)
@@ -1311,7 +1377,8 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                 state["grants"], envelope.artifacts, session_id=self._session_id,
                 limit=max(20, len(state["grants"]) + len(envelope.artifacts)),
             )
-            if envelope.ok and name in NUMBER_EVIDENCE_TOOLS:
+            preview = isinstance(raw, dict) and raw.get("preview_only")
+            if envelope.ok and name in NUMBER_EVIDENCE_TOOLS and not preview:
                 state["data_tools"].add(name)
                 state["number_evidence"].append(raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False, default=str))
         return envelope
@@ -1440,64 +1507,30 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             "content": "[Hook Prompt]\n" + "\n\n".join(cleaned)[:8000],
         }
 
-    def _tool_register_extracted_source(self, grids, source_name: str, origin_label: str) -> str:
-        """Register extracted table grids as a new session data source and
-        live-refresh this turn's source view (load_feishu_bitable pattern)."""
+    def _tool_register_extracted_source(self, tables, source_name: str, source_url: str, fetched_at: str) -> dict:
+        """Publish only selected tables and refresh the very next tool round."""
         from api.state import session_manager
         from data.sources.extracted import ExtractedTableDataSource
-        from data.table_extract import normalize_grids
 
-        tables, meta = normalize_grids(grids)
-        if not tables:
-            return json.dumps({
-                "ok": False,
-                "error_code": "FETCH-001",
-                "message": (
-                    "未发现可用表格（少于 2 行或 2 列的表已被过滤）。"
-                    "若是 JavaScript 渲染页面，请先 browser_navigate 打开页面，"
-                    "再调用 browser_extract_tables。"
-                ),
-            }, ensure_ascii=False)
-        source = ExtractedTableDataSource(source_name or origin_label, tables)
+        self._execution_checkpoint()
         session = session_manager.get(self._session_id)
         if session is None:
             raise RuntimeError("当前会话已失效，请刷新页面后重试")
+        source = ExtractedTableDataSource(str(source_name).strip() or source_url, tables,
+                                          source_url=source_url, fetched_at=fetched_at)
         source_id = session.add_source(source)
-        # This turn began before the tables were registered, so refresh the
-        # agent's source view as well — the next tool round can immediately
-        # use normal SQL/analysis tools; later turns rebuild from the session.
+        try:
+            schema = session.get_combined_schema()
+            merged = session.get_merged_source()
+        except Exception:
+            session.remove_source(source_id)
+            raise
         self.data_source = source
         self._all_sources = [*self._all_sources, source]
-        self._combined_schema = session.get_combined_schema()
-        self._schema_cache = self._combined_schema
+        self._combined_schema = self._schema_cache = schema
         self._schema_cache_question = None
-        self._merged_source = session.get_merged_source()
-        previews = []
-        for entry in meta.get("tables", []):
-            frame = tables.get(entry.get("name"))
-            if frame is None:
-                continue
-            sample = [
-                ["" if v is None or v != v else str(v) for v in row]
-                for row in frame.head(3).to_numpy().tolist()
-            ]
-            previews.append({
-                "name": entry.get("name"),
-                "rows": entry.get("rows"),
-                "cols": entry.get("cols"),
-                "truncated": bool(entry.get("truncated")),
-                "columns": [str(c) for c in frame.columns],
-                "sample_rows": sample,
-            })
-        return json.dumps({
-            "ok": True,
-            "message": "表格已接入当前对话，可直接用 SQL 查询与分析。",
-            "source_id": source_id,
-            "source_name": source.name,
-            "tables": previews,
-            "dropped_tables": meta.get("dropped", 0),
-            "schema": self._combined_schema,
-        }, ensure_ascii=False)
+        self._merged_source = merged
+        return {"source_id": source_id, "source_name": source.name, "schema": schema}
 
     def _handle_browser_verification(self, name, args, tool_result):
         """If browser tool hit a verification page, notify user and wait."""
@@ -1700,8 +1733,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                     self._execution_checkpoint()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                self._current_execution().cancel("Delegated task deadline exceeded")
-                self._execution_checkpoint()
+                raise ExecutionDeadlineExceeded("Delegated task deadline exceeded")
             return min(remaining, context_remaining) if context_remaining is not None else remaining
 
         def _model_call(call_kwargs: dict, audit):
@@ -2103,6 +2135,17 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                 store, team_name, member_name, content, ok=not error, turn=turn, evidence=evidence,
                 tool_events=tool_events, task_id=task["id"],
             )
+        except ExecutionDeadlineExceeded as exc:
+            # Only abort the parent turn if the parent context itself expired or
+            # was canceled. A child-only timeout degrades to a failed tool result
+            # so the parent LLM can synthesize its answer cleanly.
+            self._execution_checkpoint()
+            error = f"delegated_timeout: 子任务超过 {self.DELEGATED_TIMEOUT_SECONDS}s 超时，已返回主流程降级处理 ({exc})"
+            content = ""
+            log.warning("[team] delegated task timed out (parent alive): member=%s err=%s", member_name, exc)
+            completion = self._complete_member_execution(
+                store, team_name, member_name, error, ok=False, turn=turn, evidence=evidence, tool_events=tool_events, task_id=task["id"],
+            )
         except ExecutionStopped:
             self._complete_member_execution(store, team_name, member_name, "Execution stopped", ok=False, turn=turn, task_id=task["id"])
             raise
@@ -2159,6 +2202,14 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                     "type": "team_event", "event": "quality_review_completed", "team": team_name,
                     "member": reviewer_name, "message": review_completion.get("message", {}),
                 }
+            except ExecutionDeadlineExceeded as exc:
+                self._execution_checkpoint()
+                log.warning("[team] quality review timed out (parent alive): member=%s err=%s", reviewer_name, exc)
+                if review_turn is not None:
+                    self._complete_member_execution(
+                        store, team_name, reviewer_name, f"delegated_timeout: {exc}", ok=False, turn=review_turn, task_id=review_turn["task"]["id"],
+                    )
+                review_result = {"member": reviewer_name, "status": "failed", "blocking_review": True, "error": f"delegated_timeout: {exc}"}
             except ExecutionStopped:
                 if review_turn is not None:
                     self._complete_member_execution(store, team_name, reviewer_name, "Execution stopped", ok=False, turn=review_turn, task_id=review_turn["task"]["id"])
@@ -2269,7 +2320,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             if name == "get_schema":
                 return self._tool_get_schema()
             if name == "get_table_detail":
-                return self._tool_get_table_detail(args.get("table_name", ""))
+                return self._tool_get_table_detail(args.get("table_name", ""), table_names=args.get("table_names"))
             if name == "query_data":
                 sql = str(args.get("sql") or "")
                 # A grant for clean_data never permits writes through query_data.
@@ -2825,8 +2876,17 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             skill_allowed_tools=skill_activation.requested_tools if skill_activation else None,
             user_message=user_message, discovered_tools=discovered_tools, teams_enabled=teams_enabled,
         )))
+        _web = WebTableIntake(web_intent(user_message))
+        _route = AcquisitionRoute(
+            user_message, _web, has_sources=_has_sources,
+            inspect_workspace=(not skill_activation and _workspace_available
+                               and message_needs_workspace_rules(user_message)),
+            enabled=not command and (not skill_activation or trusted_skill_name == "web-table"),
+        )
         _ontology_relevant = self._prepare_ontology_knowledge(user_message)
-        _knowledge_relevant = message_needs_knowledge(user_message) or _ontology_relevant
+        _knowledge_relevant = (
+            message_needs_knowledge(user_message) or _ontology_relevant or _web.intent == "data"
+        ) and (not skill_activation or "query_knowledge" in _requested_tools)
         self._knowledge_allowed_this_turn = _knowledge_relevant
         _kb_checked_this_turn = False
         _preflight_knowledge_msg: List[Dict] = []
@@ -2899,15 +2959,19 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                 or message_needs_hooks_rules(user_message)
             ),
             needs_browser=(
-                bool(_requested_tools.intersection({
-                    "browser_search", "browser_navigate", "browser_click",
-                    "browser_fill", "browser_extract", "browser_screenshot",
-                }))
-                or message_needs_browser_rules(user_message)
+                _web.intent != "offline" and (
+                    bool(_requested_tools.intersection({
+                        "browser_search", "browser_navigate", "browser_click",
+                        "browser_fill", "browser_extract", "browser_screenshot",
+                    }))
+                    or message_needs_browser_rules(user_message)
+                )
             ),
             needs_ingest=(
-                bool(_requested_tools.intersection({"fetch_table", "browser_extract_tables"}))
-                or message_needs_ingest_rules(user_message)
+                _web.intent not in {"offline", "read"} and (
+                    bool(_requested_tools.intersection({"fetch_table", "browser_extract_tables"}))
+                    or message_needs_ingest_rules(user_message)
+                )
             ),
             # This adds capability guidance only; no knowledge content is read.
             has_knowledge=True,
@@ -2972,6 +3036,30 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             except Exception as exc:
                 log.warning("[skill_discovery] automatic matching failed: %s", exc)
         system = get_system_prompt(_prompt_context)
+        # Only the live request can create a delivery contract. Instructions,
+        # previous messages, tool output and the discovery cache are not grants.
+        _delivery = None
+        _delivery_keep = frozenset()
+        _targets = requested_outputs(user_message) if not command and _has_sources and self._session_id else ()
+        # Analysis Skills may narrow tools, but not drop the files this request asked for.
+        # Output, workflow, web and non-bundled Skills keep their own delivery paths.
+        if _targets and (not skill_activation or trusted_skill_name not in _NO_DELIVERY_SKILLS):
+            _keep = DELIVERY_TOOLS | (frozenset({'workspace_write_file'}) & discover_tool_names_for_query(user_message))
+            _ceiling = frozenset(skill_activation.requested_tools) if skill_activation else frozenset()
+            _policy = self._build_invocation_policy(
+                activation=activation, trusted_skill=trusted_skill_name, skill_allowed_tools=_ceiling | _keep,
+                user_message=user_message, discovered_tools=discovered_tools, teams_enabled=teams_enabled,
+            ) if _ceiling else None
+            try:
+                self._authorize_tool('verify_deliverables', policy=_policy)
+                if any(not item.lower().endswith('.txt') for item in _targets):
+                    self._authorize_tool('export_query_result', policy=_policy)
+            except ToolAuthorizationError:
+                pass
+            else:
+                _delivery = QueryDelivery(_targets, self._session_id, self._workspace_id)
+                _delivery_keep = _keep
+                system += '\n\n' + _delivery.prompt()
         _sql_review_mode = getattr(self, "_sql_review_mode", "") if _has_sources else ""
         _uses_fixed_query_contract = _sql_review_mode in FIXED_QUERY_CONTRACT_MODES
         _check_metric_binding = _uses_fixed_query_contract or _sql_review_mode == "metric_binding"
@@ -3200,25 +3288,32 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             _allowed_tool_result_artifacts, tool_result_artifacts or [], session_id=self._session_id,
         )
 
-        try:
-            _all_mcp_schemas = self._mcp_manager.get_all_openai_schemas()
-        except Exception as exc:
-            log.warning("[mcp-discovery] catalog unavailable: %s", exc)
-            _all_mcp_schemas = []
-        _mcp_catalog = build_mcp_catalog(_all_mcp_schemas)
+        _grants = {}
+        _all_mcp_schemas = []
+        if _route.use_mcp:
+            try:
+                _grants = self._mcp_manager.acquisition_grants()
+                _parent_policy = getattr(self, '_tool_invocation_policy', None)
+                if _parent_policy is not None:
+                    _grants = {k: v for k, v in _grants.items() if k in _parent_policy.allowed_mcp_tools}
+                _all_mcp_schemas = [schema for schema in self._mcp_manager.get_all_openai_schemas()
+                                    if schema['function']['name'] in _grants]
+            except Exception as exc:
+                log.warning('[mcp-discovery] catalog unavailable: %s', type(exc).__name__)
+                _grants = {}
+        _mcp_catalog = build_mcp_catalog(_all_mcp_schemas, keyword_overrides={
+            name: grant.keywords for name, grant in _grants.items()
+        })
+        _route.bind(_mcp_catalog, _grants)
+        _mcp_intake = MCPIntake(_web, self._mcp_manager, self._execution_checkpoint,
+                                request=user_message, grants=_route.grants)
         _mcp_catalog_version = mcp_catalog_version(_mcp_catalog)
-        _connected_mcp_names = {item["name"] for item in _mcp_catalog}
-        _turn_discovered_mcp = (
-            [
-                name for name in (discovered_mcp_tools or ())
-                if name in _connected_mcp_names
-            ]
-            if str(mcp_catalog_version_seen or "") == _mcp_catalog_version
-            else []
-        )
-        _pre_discovered_mcp = search_mcp_catalog(
-            _mcp_catalog, user_message, limit=5,
-        )
+        _pre_discovered_mcp = search_mcp_catalog(_mcp_catalog, user_message, limit=5)
+        # Previous turns can break ties, never expand the current request's scope.
+        _turn_discovered_mcp = []
+        if str(mcp_catalog_version_seen or '') == _mcp_catalog_version:
+            _recent = set(discovered_mcp_tools or ())
+            _pre_discovered_mcp.sort(key=lambda item: item['name'] in _recent)
         for item in _pre_discovered_mcp:
             name = item["name"]
             if name in _turn_discovered_mcp:
@@ -3237,13 +3332,20 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         _last_missing_response_contract: tuple[str, ...] = ()
         _force_text_only = False
         _consecutive_errors = 0
+        _last_failed_signature = ""
+        _repeat_failures = 0
+        _skill_tool_gate_retries = 0
+        _skill_contract_retries = 0
+        _unavailable_tool_names: set[str] = set()
         _ask_user_repair_attempted = False
+        _acquisition_retry_used = False
+        _acquisition_retry_tool = None
         _run_start = time.monotonic()
         _MAX_RUN_SECONDS = self.MAX_RUN_SECONDS
         # Local to this generator: a continuation, delegated turn or later request
         # must never inherit earlier read pointers or the reminder budget.
         _finish_guide = None
-        if (getattr(self, "_guide_query_finish", False) and not command and not skill_activation
+        if (_delivery is None and getattr(self, "_guide_query_finish", False) and not command and not skill_activation
                 and not _prompt_context.needs_chart and not _prompt_context.needs_output
                 and not teams_enabled and len(self._all_sources) == 1 and self._all_sources[0] is self.data_source
                 and getattr(self.data_source, "query_dialect", "duckdb") in {"sqlite", "duckdb"}):
@@ -3251,6 +3353,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
 
             _finish_guide = QueryFinishGuide(self.data_source, self._session_id, self._workspace_id, task)
         _MAX_CONSECUTIVE_ERRORS = 3
+        _MAX_REPEAT_FAILURES = 5
         _MAX_JOB_SECONDS = 1800          # wall-clock cap for a single job execution (prevents hung tools)
         _job_start_ts = 0.0
 
@@ -3258,6 +3361,37 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             nonlocal _run_start
             _run_start = time.monotonic()
         self._reset_run_start = _reset_run_start
+
+        try:
+            _mcp_mgr = getattr(self, "_mcp_manager", None)
+            _mcp_configured = bool(_mcp_mgr and _mcp_mgr.get_all_status())
+        except Exception:
+            _mcp_configured = False
+        _mcp_in_user_query = bool(re.search(r"(?<![a-zA-Z])mcp(?![a-zA-Z])", str(user_message or ""), re.I))
+        _denied_tool_counts: dict[str, int] = {}
+        _last_unavailable_skill: str | None = None
+
+        def _note_tool_failure(name: str, args, *, runtime_fault: bool = False) -> str:
+            """Track repeated identical failures separately from transient SQL/skill errors.
+
+            Argument-validation and policy denials never kill a turn on their own; only
+            true infrastructure/runtime faults use _consecutive_errors, while identical
+            calls failing repeatedly trip _repeat_failures (anti-loop guard).
+            """
+            nonlocal _consecutive_errors, _last_failed_signature, _repeat_failures
+            try:
+                signature = json.dumps([str(name), args], sort_keys=True, default=str)[:2000]
+            except Exception:
+                signature = f"{name}:{str(args)[:2000]}"
+            _repeat_failures = _repeat_failures + 1 if signature == _last_failed_signature else 1
+            _last_failed_signature = signature
+            _consecutive_errors = (_consecutive_errors + 1) if runtime_fault else 0
+            if _repeat_failures >= 3:
+                return (
+                    "\n\n[REPEATED FAILURE] Do NOT repeat this exact tool call unchanged. "
+                    "Change the SQL or parameters, inspect available schemas first, or switch tools."
+                )
+            return ""
 
         _PROPOSE_FLOW_CMDS = ("ppt", "ppt_revise", "export", "excel_revise",
                               "report", "report_revise")
@@ -3297,6 +3431,17 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                     "message": self._tt(
                         "连续工具调用失败，已终止。请检查数据源连接或简化查询。",
                         "Analysis stopped after repeated tool failures. Check the data source or simplify the query.",
+                    ),
+                }
+                yield {"type": "done"}
+                return
+            if _repeat_failures >= _MAX_REPEAT_FAILURES:
+                log.warning("[run] %d identical failing tool calls, aborting loop", _repeat_failures)
+                yield {
+                    "type": "error", "code": "tool_error_limit",
+                    "message": self._tt(
+                        "同一调用以相同参数连续失败多次，已终止。请更换查询方式或检查可用表与工具。",
+                        "The identical tool call failed repeatedly with the same arguments. Change the query or check available tables and tools.",
                     ),
                 }
                 yield {"type": "done"}
@@ -3343,29 +3488,52 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             else:
                 _max_tokens = self._max_output_tokens
 
+            _mcp_intake.flow.advance()
+            _route.exhausted = _mcp_intake.exhausted
+            _selected_mcp = _route.select(_turn_discovered_mcp, _mcp_intake.failed, _mcp_intake.live(_route.grants))
+            _blocked = _route.blocked()
+            _skill_ceiling = skill_activation.requested_tools if skill_activation else None
+            # Only the bundled web-table Skill declares a dynamic read-only MCP binding.
+            if (trusted_skill_name == 'web-table' and _skill_ceiling and 'search_mcp_tools' in _skill_ceiling
+                    and 'mcp-read' in skill.tags):
+                _skill_ceiling = _skill_ceiling | frozenset(_selected_mcp)
+            if _skill_ceiling and _delivery_keep:
+                # A Skill loaded mid-turn must not hide this request's own delivery tools.
+                _skill_ceiling = frozenset(_skill_ceiling) | _delivery_keep
             _CURRENT_INVOCATION_POLICY.set((id(self), self._build_invocation_policy(
-                activation=activation, trusted_skill=trusted_skill_name,
-                skill_allowed_tools=skill_activation.requested_tools if skill_activation else None,
+                activation=activation, trusted_skill=trusted_skill_name, skill_allowed_tools=_skill_ceiling,
                 user_message=user_message, discovered_tools=discovered_tools,
-                teams_enabled=teams_enabled, allowed_mcp_tools=_turn_discovered_mcp,
+                teams_enabled=teams_enabled, allowed_mcp_tools=_selected_mcp, blocked_tools=_blocked,
+                mcp_specs={name: ToolSpec(name, 'read', default_exposed=False) for name in _selected_mcp},
             )))
             _available_tools = filter_tools_for_turn(
-                get_tools_with_mcp(
-                    self._mcp_manager,
-                    selected_mcp_tools=_turn_discovered_mcp[-5:],
-                ),
-                activation=activation,
-                skill_allowed_tools=(
-                    skill_activation.requested_tools if skill_activation else None
-                ),
-                trusted_skill=trusted_skill_name,
-                user_message=user_message,
-                discovered_tools=discovered_tools,
-                has_data_source=_has_sources,
-                has_workspace=_workspace_available,
-                teams_enabled=teams_enabled,
-                include_mcp=True,
-                allowed_mcp_tools=frozenset(_turn_discovered_mcp[-5:]),
+                get_tools_with_mcp(self._mcp_manager, selected_mcp_tools=_selected_mcp) if _selected_mcp else AGENT_TOOLS,
+                activation=activation, skill_allowed_tools=_skill_ceiling,
+                trusted_skill=trusted_skill_name, user_message=user_message,
+                discovered_tools=discovered_tools, has_data_source=_has_sources,
+                has_workspace=_workspace_available, teams_enabled=teams_enabled,
+                include_mcp=bool(_selected_mcp), allowed_mcp_tools=frozenset(_selected_mcp),
+                preserve_tools=_delivery_keep,
+            )
+            if _delivery is None:
+                _available_tools = [t for t in _available_tools if t['function']['name'] not in DELIVERY_TOOLS]
+            if trusted_skill_name != _last_unavailable_skill:
+                _unavailable_tool_names.clear()
+                _denied_tool_counts.clear()
+                _last_unavailable_skill = trusted_skill_name
+            if _unavailable_tool_names:
+                _available_tools = [
+                    s for s in _available_tools
+                    if ((s.get('function') or {}).get('name') or '') not in _unavailable_tool_names
+                ]
+            if not _mcp_configured and not _mcp_in_user_query:
+                _available_tools = [
+                    s for s in _available_tools
+                    if ((s.get('function') or {}).get('name') or '') != 'search_mcp_tools'
+                ]
+            _available_tools = _route.prepare(
+                _available_tools, _blocked, remaining_calls=_mcp_intake.remaining_calls,
+                batch=_mcp_intake.region_mode != 'separate',
             )
             if (_kb_checked_this_turn or not _knowledge_relevant) and not getattr(self, "_knowledge_followup_required", False):
                 _available_tools = [
@@ -3420,7 +3588,10 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                     )
                     if plan_schema is not None:
                         _available_tools.append(plan_schema)
-            if _skill_requires_text_only(
+            if _delivery is not None and _delivery.pending():
+                # Explicit file deliverables take precedence over a Skill's text-only rule.
+                _force_text_only = False
+            elif _skill_requires_text_only(
                 trusted_skill_name, _successful_tool_names,
             ) and not _explicit_team_plan_create:
                 _force_text_only = True
@@ -3434,7 +3605,8 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                     command=command,
                     trusted_skill=trusted_skill_name,
                     required_tools=(
-                        {"team_plan_create"} if _explicit_team_plan_create else set()
+                        {"team_plan_create"} if _explicit_team_plan_create else
+                        _delivery_keep if _delivery is not None else set()
                     ),
                 )
             messages, _stage_archive_stats = compact_completed_stage_results(
@@ -3461,9 +3633,11 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                 _stage_archive_stats["saved_chars"],
             )
 
-            # Phase 0B: prepare the actual payload before every ReAct model
-            # call, not only once at the beginning of the user turn.
-            messages, _budget_stats = apply_tool_result_budget(messages)
+            # Phase 0B: measure the real payload directly against the model's
+            # context window instead of unconditionally shrinking every tool
+            # result to a fixed 16k pool. Single-query size is already capped
+            # by DataSource.format_result (rows/cols/colwidth) and per-tool
+            # artifact persistence policies.
             _payload_tokens, _payload_signature, _used_usage_anchor = (
                 estimate_payload_tokens_with_anchor(
                     messages,
@@ -3478,6 +3652,24 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                 output_reserve=self._context_reserve(),
                 safety_margin=_turn_safety_margin,
             )
+            if _payload_tokens >= _auto_threshold and len(messages[1:]) >= 4:
+                _trimmed_tail, _n_trimmed_react = trim_oversized_tool_results(
+                    messages[1:], protect_recent_tools=6,
+                )
+                if _n_trimmed_react:
+                    messages = [messages[0], *_trimmed_tail]
+                    log.info(
+                        "[trim] react-loop trim: shortened %d older tool result(s)",
+                        _n_trimmed_react,
+                    )
+                    _payload_tokens, _payload_signature, _used_usage_anchor = (
+                        estimate_payload_tokens_with_anchor(
+                            messages,
+                            _available_tools,
+                            self._compaction_state,
+                            chars_per_token=self._CHARS_PER_TOKEN,
+                        )
+                    )
             _skip_auto_for_this_call = _skip_auto_compact_once
             _skip_auto_compact_once = False
             if (
@@ -3533,6 +3725,26 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         "type": "agent_activity",
                         "message": "自动压缩连续失败，已暂停摘要并启用规则裁剪。",
                     }
+            elif (
+                _payload_tokens >= _auto_threshold
+                and len(messages[1:]) >= 4
+                and compaction_circuit_open(self._compaction_state)
+            ):
+                _trimmed_tail, _n_trimmed_fb = trim_oversized_tool_results(
+                    messages[1:], protect_recent_tools=2,
+                )
+                if _n_trimmed_fb:
+                    messages = [messages[0], *_trimmed_tail]
+                    log.info(
+                        "[trim] circuit-open fallback trim: shortened %d older tool result(s)",
+                        _n_trimmed_fb,
+                    )
+                    _payload_tokens, _payload_signature, _used_usage_anchor = (
+                        estimate_payload_tokens_with_anchor(
+                            messages, _available_tools, self._compaction_state,
+                            chars_per_token=self._CHARS_PER_TOKEN,
+                        )
+                    )
 
             # Keep the countdown out of model history, compaction and later requests.
             # Do not append a competing instruction to a gate repair or a hook.
@@ -3566,6 +3778,30 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         # can affect eviction. This never grants execution evidence.
                         self._turn_state()["finish_reports"] = (_finish_guide.source, _finish_guide.report_numbers)
 
+            if (_delivery is not None and _delivery.pending() and messages[-1].get('role') == 'tool'
+                    and 'export_query_result' in _visible_tool_names and _payload_tokens < _auto_threshold):
+                rounds = self.MAX_ITERATIONS - _iteration
+                deadline = _run_start + _MAX_RUN_SECONDS
+                for cap in (query_finish_deadline, getattr(self._current_execution(), 'deadline', None)):
+                    if cap is not None:
+                        deadline = min(deadline, cap)
+                _left = deadline - time.monotonic()
+                # Budget used, by rounds or wall clock, whichever runs out first.
+                _used = max(_iteration / self.MAX_ITERATIONS, 1 - _left / max(1.0, deadline - _run_start))
+                _stage = ('final' if rounds <= 4 or _left <= 45 else 'late' if _used >= 0.6
+                          else 'early' if _used >= 1 / 3 and _delivery.results.recent() else '')
+                if rounds > 1 and _stage and _stage not in _delivery.reminded:
+                    reminder = _delivery.reminder(rounds, _stage)
+                    if reminder:
+                        pending = [*_request_messages, {'role': 'user', 'content': reminder}]
+                        estimate = estimate_payload_tokens_with_anchor(
+                            pending, _available_tools, self._compaction_state, chars_per_token=self._CHARS_PER_TOKEN,
+                        )
+                        if estimate[0] < _auto_threshold:
+                            _request_messages = pending
+                            _payload_tokens, _payload_signature, _used_usage_anchor = estimate
+                            _delivery.reminded.add(_stage)
+
             call_kwargs: Dict[str, Any] = dict(
                 model=self.model,
                 messages=_request_messages,
@@ -3583,6 +3819,18 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         "type": "function",
                         "function": {"name": "team_plan_create"},
                     }
+                elif _route.next_local() and _route.next_local() in _visible_tool_names:
+                    call_kwargs["tool_choice"] = {"type": "function", "function": {"name": _route.next_local()}}
+                elif _acquisition_retry_tool and _acquisition_retry_tool in _visible_tool_names:
+                    call_kwargs['tool_choice'] = {'type': 'function', 'function': {'name': _acquisition_retry_tool}}
+                elif _route.needs_input() and 'ask_user' in _visible_tool_names:
+                    call_kwargs['tool_choice'] = {'type': 'function', 'function': {'name': 'ask_user'}}
+                elif (
+                    _iteration == 0 and _route.active and _web.intent == "data" and not _has_sources
+                    and not teams_enabled and not _preflight_knowledge_msg
+                    and not _route.mcp_available and "browser_search" in _visible_tool_names
+                ):
+                    call_kwargs["tool_choice"] = {"type": "function", "function": {"name": "browser_search"}}
                 elif (
                     trusted_skill_name == "regression"
                     and "query_data" in _successful_tool_names
@@ -3655,6 +3903,20 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                 "prompt_cache_scope_isolated": _cache_metadata["scope_isolated"],
             })
 
+            # Reserve one tool decision and one final answer. Buffer only drafts
+            # that might be discarded; a false refusal must not reach the UI.
+            _acquisition_retry_tool = None
+            _check_acquisition = None
+            if (not _acquisition_retry_used and _iteration + 2 < self.MAX_ITERATIONS
+                    and not self._knowledge_followup_required and not _consecutive_errors
+                    and call_kwargs.get('tool_choice') == 'auto'):
+                _check_acquisition = _route.recovery_candidate(_visible_tool_names, _successful_tool_names)
+                if _check_acquisition:
+                    try:
+                        self._authorize_tool(_check_acquisition, {})
+                    except ToolAuthorizationError:
+                        _check_acquisition = None
+
             # ── Streaming path ────────────────────────────────────────────────
             call_kwargs["stream"] = True
             call_kwargs["stream_options"] = {"include_usage": True}
@@ -3672,7 +3934,20 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                 }
                 _native_model_calls.append(record)
                 try:
-                    response = self._checked_model_create(**call_kwargs)
+                    if getattr(self, "_forced_tool_choice_rejected_by", None) == self.model:
+                        _relax_tool_choice(call_kwargs)
+                    try:
+                        response = self._checked_model_create(**call_kwargs)
+                    except ExecutionStopped:
+                        raise
+                    except Exception as exc:
+                        # Some providers reject any forced tool_choice with HTTP 400.
+                        # Ask for the tool instead, and stop forcing for this model.
+                        if not _is_bad_request(exc) or not _relax_tool_choice(call_kwargs):
+                            raise
+                        log.warning("[llm] forced tool_choice rejected; retrying with tool_choice=auto")
+                        response = self._checked_model_create(**call_kwargs)
+                        self._forced_tool_choice_rejected_by = self.model
                     record["status"] = "succeeded"
                     return response
                 except ExecutionStopped:
@@ -3748,7 +4023,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         visible_delta, tagged_reasoning = think_parser.feed(delta.content)
                         if visible_delta:
                             content_parts.append(visible_delta)
-                            if command not in _PROPOSE_CMDS:
+                            if command not in _PROPOSE_CMDS and not _check_acquisition and _delivery is None:
                                 yield {"type": "text_delta", "content": visible_delta}
                         if tagged_reasoning:
                             reasoning_parts.append(tagged_reasoning)
@@ -3785,7 +4060,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             visible_tail, reasoning_tail = think_parser.finish()
             if visible_tail:
                 content_parts.append(visible_tail)
-                if command not in _PROPOSE_CMDS:
+                if command not in _PROPOSE_CMDS and not _check_acquisition and _delivery is None:
                     yield {"type": "text_delta", "content": visible_tail}
             if reasoning_tail:
                 reasoning_parts.append(reasoning_tail)
@@ -3865,6 +4140,20 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             full_content, flags=re.IGNORECASE,
                         ).strip()
 
+            if _check_acquisition and full_content:
+                if (not has_tool_calls and not tc_acc and finish_reason == 'stop'
+                        and _route.false_denial(full_content, _check_acquisition, _mcp_intake.live(_route.grants))):
+                    # No invented user message or arguments. The next iteration
+                    # reselects live grants and runs normal authorization/hooks.
+                    _acquisition_retry_used = True
+                    _acquisition_retry_tool = _check_acquisition
+                    yield {'type': 'agent_activity', 'message': self._tt(
+                        '正在用已授权的数据工具复核取数能力…', 'Rechecking the available public data tool…',
+                    )}
+                    continue
+                if _delivery is None:
+                    yield {'type': 'text_delta', 'content': full_content}
+
             # ── Dispatch tool calls ───────────────────────────────────────────
             if has_tool_calls:
                 asst_entry: Dict[str, Any] = {
@@ -3910,17 +4199,17 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         _sanitize_rejected_tool_call_history(
                             asst_entry, tc.id,
                         )
+                        _decode_hint = _note_tool_failure(name, {"_decode": _decode_error[:300]}, runtime_fault=False)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc.id,
-                            "content": _decode_error,
+                            "content": _decode_error + _decode_hint,
                         })
-                        yield {"type": "tool_end", "tool": name}
+                        yield {"type": "tool_end", "tool": name, "call_id": tc.id}
                         yield {
                             "type": "agent_activity",
                             "message": "工具参数格式错误，正在修正…",
                         }
-                        _consecutive_errors += 1
                         continue
                     if name == "generate_chart":
                         args = _normalize_chart_call_args(args)
@@ -3936,12 +4225,18 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             name, str(exc), ok=False, error=exc.code,
                             session_id=self._session_id, runtime=self._workspace_runtime(), args=args,
                         )
-                        yield {"type": "tool_audit", "tool": name, "ok": False,
+                        yield {"type": "tool_audit", "tool": name, "call_id": tc.id, "ok": False,
                                "error": exc.code, "summary": str(exc), "content": str(exc),
                                "sources": [], "artifacts": [], "elapsed_seconds": 0.0}
+                        _auth_note = (
+                            f"\n[TOOL BLOCKED] '{name}' is not permitted in this mode ({exc.code}). "
+                            "Use other visible tools to complete the task directly."
+                        )
+                        _repeat_hint = _note_tool_failure(name, args, runtime_fault=False)
+                        if exc.code != "invalid_arguments":
+                            _unavailable_tool_names.add(name)
                         messages.append({"role": "tool", "tool_call_id": tc.id,
-                                         "content": envelope.to_model_text()})
-                        _consecutive_errors += 1
+                                         "content": envelope.to_model_text() + _auth_note + _repeat_hint})
                         continue
 
                     # Pre-dispatch validation: catch obviously bad args early
@@ -4007,6 +4302,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             yield {
                                 "type": "tool_start",
                                 "tool": name,
+                                "call_id": tc.id,
                                 "display": self._tt("向用户提问", "Ask user"),
                             }
                             yield {
@@ -4024,7 +4320,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                     "请不要输出任何文字。"
                                 ),
                             })
-                            yield {"type": "tool_end", "tool": name}
+                            yield {"type": "tool_end", "tool": name, "call_id": tc.id}
                             _ask_user_issued = True
                             continue
 
@@ -4035,6 +4331,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         yield {
                             "type": "tool_start",
                             "tool": name,
+                            "call_id": tc.id,
                             "display": _fail_display[:60] + ("…" if len(_fail_display) > 60 else ""),
                             "detail": _val_err if name in _SQL_TOOLS else _format_tool_detail(name, args, name),
                             "validation": {**_sql_validation, "status": "failed"} if _sql_validation else None,
@@ -4043,6 +4340,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         yield {
                             "type": "tool_audit",
                             "tool": name,
+                            "call_id": tc.id,
                             "ok": False,
                             "error": "arg_validation",
                             "summary": _val_err,
@@ -4054,20 +4352,22 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             "validation": {"status": "failed", "message": _val_err, "used_heuristic": False} if _sql_validation else None,
                         }
                         # Inject as a synthetic tool result so the model can self-correct
+                        _val_hint = _note_tool_failure(name, args, runtime_fault=False)
+                        if name == "query_data":
+                            _val_hint = "\nHint: send one SELECT/WITH statement (DESCRIBE/SHOW TABLES also work on query_data) and verify table names with get_table_detail." + _val_hint
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc.id,
-                            "content": f"[ARG ERROR] {_val_err}",
+                            "content": f"[ARG ERROR] {_val_err}" + _val_hint,
                         })
-                        yield {"type": "tool_end", "tool": name}
+                        yield {"type": "tool_end", "tool": name, "call_id": tc.id}
                         yield {"type": "agent_activity", "message": self._tt("正在思考下一步…", "Thinking…")}
-                        _consecutive_errors += 1
                         continue
                     _tt = self._tt  # A7: bilingual timeline labels
                     display_map = {
                         "query_knowledge":       f"{_tt('查询知识库', 'Search knowledge base')}: {args.get('question', '')}",
                         "get_schema":            _tt("读取数据结构", "Read schema"),
-                        "get_table_detail":      f"{_tt('查看表结构', 'Inspect table')}: {args.get('table_name', '?')}",
+                        "get_table_detail":      f"{_tt('查看表结构', 'Inspect table')}: {args.get('table_name') or (str(len(args.get('table_names') or [])) + ' tables' if args.get('table_names') else '?')}",
                         "create_analysis_table": (
                             f"{_tt('建表', 'Create table')} → {args.get('table_name', 'analysis_data')}"
                             + (f"：{args.get('purpose')}" if args.get("purpose") else "")
@@ -4084,6 +4384,8 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         ),
                         "profile_data":          f"{_tt('分析数据概况', 'Profile data')}: {args.get('table_name', _tt('自动检测', 'auto'))}",
                         "clean_data":            f"{_tt('数据清洗', 'Clean data')} [{args.get('operation', '?')}]: {args.get('table_name', _tt('自动检测', 'auto'))}",
+                        "export_query_result":   f"{_tt('导出查询结果', 'Export query result')} → {args.get('filename', '?')}",
+                        "verify_deliverables":   _tt('核对交付文件', 'Verify output files'),
                         "export_excel":          f"{_tt('导出 Excel', 'Export Excel')} → {', '.join(args.get('tables', []))}",
                         "export_report":         f"{_tt('生成 Word 报告', 'Generate Word report')}: {args.get('title', '?')}",
                         "propose_excel_export":  f"{_tt('预览 Excel 导出', 'Preview Excel export')}: {', '.join(args.get('tables', ['*']))}",
@@ -4134,6 +4436,12 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         "get_diagram":          _tt("获取当前图表", "Get diagram"),
                     }
                     full_display = display_map.get(name, name)
+                    if name.startswith('mcp__'):
+                        full_display = f"{_tt('查询 MCP', 'Query MCP')}: {' / '.join(name.split('__', 2)[1:])}"
+                    elif name == 'fetch_table' and str(args.get('url', '')).startswith('mcp://'):
+                        importing = args.get('table_name') and not args.get('preview_only') and not args.get('evidence_rows')
+                        full_display = (_tt('导入 MCP 表格', 'Import MCP table') if importing
+                                        else _tt('预览 MCP 表格', 'Preview MCP table'))
                     expanded_detail = _format_tool_detail(
                         name, args, full_display,
                     )
@@ -4159,6 +4467,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             yield {
                                 "type": "tool_start",
                                 "tool": name,
+                                "call_id": tc.id,
                                 "display": f"{self._tt('Hook 拦截', 'Hook blocked')}: {name}",
                                 "detail": reason,
                                 "validation": _sql_validation,
@@ -4181,6 +4490,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             yield {
                                 "type": "tool_audit",
                                 "tool": name,
+                                "call_id": tc.id,
                                 "ok": False,
                                 "error": envelope.error,
                                 "summary": envelope.summary,
@@ -4194,21 +4504,22 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             messages.append({
                                 "role": "tool",
                                 "tool_call_id": tc.id,
-                                "content": envelope.to_model_text(),
+                                "content": envelope.to_model_text() + _note_tool_failure(name, args, runtime_fault=False),
                             })
-                            yield {"type": "tool_end", "tool": name}
+                            yield {"type": "tool_end", "tool": name, "call_id": tc.id}
                             yield {"type": "agent_activity", "message": self._tt("正在思考下一步…", "Thinking…")}
-                            _consecutive_errors += 1
                             continue
                     yield {
                         "type": "tool_start",
                         "tool": name,
+                        "call_id": tc.id,
                         "display": full_display[:60] + ("…" if len(full_display) > 60 else ""),
                         "detail": expanded_detail,
                         "validation": _sql_validation,
                         "purpose": _sql_purpose,
                     }
                     _parsed_tools.append((tc, name, args))
+                    _route.record(name)
 
                 # A different tool can change the data, task or semantic scope.
                 if _finish_guide is not None and any(
@@ -4238,12 +4549,14 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             sources = refs
                             events = [{
                                 "type": "knowledge_refs",
+                                "call_id": tc.id,
                                 "refs": refs,
                                 "query": args.get("question", ""),
                             }]
                         elif name == "get_table_detail":
                             raw = self._tool_get_table_detail(
-                                table_name=args.get("table_name", "")
+                                table_name=args.get("table_name", ""),
+                                table_names=args.get("table_names"),
                             )
                             events = []
                         elif name == "select_chart":
@@ -4252,11 +4565,6 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                 available_columns=args.get("available_columns", []),
                             )
                             events = []
-                        elif name.startswith("mcp__"):
-                            raw = self._mcp_manager.call_tool(name, args)
-                            recorder = getattr(self, "_mcp_discovery_recorder", None)
-                            if recorder is not None:
-                                recorder([name], _mcp_catalog_version, used=True)
                             events = []
                         else:
                             raw = f"Unknown parallel tool: {name}"
@@ -4302,6 +4610,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         yield {
                             "type": "tool_audit",
                             "tool": name,
+                            "call_id": tc.id,
                             "ok": envelope.ok,
                             "error": envelope.error,
                             "summary": envelope.summary,
@@ -4323,27 +4632,38 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         for hook_event in hook_events:
                             yield hook_event
                         _hook_prompt_backlog.extend(hook_prompts)
-                        yield {"type": "tool_end", "tool": name}
+                        yield {"type": "tool_end", "tool": name, "call_id": tc.id}
                         yield {"type": "agent_activity", "message": self._tt("正在思考下一步…", "Thinking…")}
                     hook_msg = self._hook_prompt_system_message(_hook_prompt_backlog)
                     if hook_msg:
                         messages.append(hook_msg)
                     continue
 
-                for tc, name, args in _parsed_tools:
+                # Only calls that passed the per-call authorization and hooks can
+                # participate. Recheck the actual union before sending it to MCP.
+                _shared_reads = _mcp_intake.plan(_parsed_tools, _route.grants, self._hook_engine)
+                for _call_index, (tc, name, args) in enumerate(_parsed_tools):
+                    _shared_read = _shared_reads.get(_call_index)
+                    if _shared_read is not None:
+                        args = _shared_read.args
                     self._authorize_tool(name, args)
                     _args_preview = {k: str(v)[:80] for k, v in args.items() if k != "slides"}
+                    if name.startswith('mcp__'):
+                        _args_preview = {k: '[omitted]' for k in args}
                     log.info("[tool] %s  args=%s", name, _args_preview)
                     _tool_t0 = time.monotonic()
                     tool_sources: list[dict] = []
                     tool_artifacts: list[dict] = []
                     query_result_shape: dict = {}
+                    _captured_reads = []  # never attach DataFrames to messages, recovery or audit
 
                     # Mark KB as checked if the model explicitly called it
                     if name == "query_knowledge":
                         _kb_checked_this_turn = True
 
                     try:
+                        if name in WEB_TOOLS and name not in {"fetch_table", "browser_extract_tables"}:
+                            _web.before(name, args)
                         if name == "select_chart":
                             tool_result = self._tool_select_chart(
                                 user_intent=args.get("user_intent", ""),
@@ -4356,6 +4676,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             tool_sources = kb_refs
                             yield {
                                 "type": "knowledge_refs",
+                                "call_id": tc.id,
                                 "refs": kb_refs,
                                 "query": args.get("question", ""),
                             }
@@ -4372,14 +4693,15 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             tool_result = self._tool_workspace_status()
                         elif name == "get_table_detail":
                             tool_result = self._tool_get_table_detail(
-                                table_name=args.get("table_name", "")
+                                table_name=args.get("table_name", ""),
+                                table_names=args.get("table_names"),
                             )
                         elif name == "create_analysis_table":
                             tool_result, tool_sources = yield from self._tool_create_analysis_table_with_jobs(
                                 sql=args.get("sql", ""),
                                 table_name=args.get("table_name", "analysis_data"),
                             )
-                            yield {"type": "data_refs", "refs": tool_sources}
+                            yield {"type": "data_refs", "tool": name, "call_id": tc.id, "refs": tool_sources}
                         elif name == "delete_analysis_tables":
                             tool_result = self._tool_delete_analysis_tables(
                                 table_names=args.get("table_names", []),
@@ -4397,8 +4719,33 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                     if _sql_review_mode in ("output_contract", "metric_binding") else None
                                 ),
                                 check_metric_binding=_check_metric_binding,
+                                **({'capture_read': _captured_reads.append} if _delivery is not None
+                                   and 'export_query_result' in _visible_tool_names else {}),
                             )
-                            yield {"type": "data_refs", "refs": tool_sources}
+                            yield {"type": "data_refs", "tool": name, "call_id": tc.id, "refs": tool_sources}
+                        elif name in ('export_query_result', 'verify_deliverables'):
+                            if _delivery is None or name not in _visible_tool_names:
+                                raise ValueError('No authorized file request in this turn')
+                            if name == 'verify_deliverables':
+                                if args:
+                                    raise ValueError('verify_deliverables accepts no path or other arguments')
+                                tool_result = _delivery.verify()
+                                _stale_exports = _delivery.stale_exports()
+                                if _stale_exports:
+                                    tool_result['stale_after_newer_query'] = _stale_exports
+                                    if _delivery.latest_ref:
+                                        tool_result['latest_result_ref'] = _delivery.latest_ref
+                            else:
+                                def _rerun_for_export(_src, _sql):
+                                    if not re.match(r'(?i)^\s*(?:select|with)\b', str(_sql or '')):
+                                        raise ValueError('Only read-only SELECT queries can be re-run for export.')
+                                    _rsrc, _rframe, _rerr = self._execute_routed_query(_sql)
+                                    return _rframe, _rerr
+                                tool_result = _delivery.export(
+                                    args, [*(self._all_sources or [self.data_source]), self._merged_source],
+                                    self._execution_checkpoint, rerun=_rerun_for_export,
+                                )
+                                tool_artifacts.append(_delivery.receipts[tool_result['filename']])
                         elif name == "run_analysis":
                             tool_result, tool_sources = yield from self._tool_run_analysis_with_refs(
                                 analysis_name=args.get("analysis_name", ""),
@@ -4409,7 +4756,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                 analysis_options=args.get("analysis_options", {}),
                             )
                             tool_artifacts.extend(self._analysis_result_artifacts)
-                            yield {"type": "data_refs", "refs": tool_sources}
+                            yield {"type": "data_refs", "tool": name, "call_id": tc.id, "refs": tool_sources}
                         elif name == "generate_chart":
                             chart, tool_sources = yield from self._tool_generate_chart_with_refs(
                                 chart_type=args.get("chart_type", "Bar_Chart"),
@@ -4461,7 +4808,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                     "name": args["title"],
                                     "chart_type": args["chart_type"],
                                 }]
-                                yield {"type": "data_refs", "refs": tool_sources}
+                                yield {"type": "data_refs", "tool": name, "call_id": tc.id, "refs": tool_sources}
                             else:
                                 tool_result = f"Chart failed: {chart.get('error', 'unknown')}"
                         elif name == "profile_data":
@@ -4680,10 +5027,10 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                 )
                             _ask_user_issued = True
                         elif name == "browse_webpage":
-                           tool_result = browse_webpage(
-                               args.get("url", ""),
-                               max_chars=int(args.get("max_chars", 12000) or 12000),
-                           )
+                            tool_result = browse_webpage(
+                                args.get("url", ""), max_chars=int(args.get("max_chars", 12000) or 12000),
+                                research=_web.intent in {"data", "read", "import"},
+                            )
                         elif name == "browser_search":
                             tool_result = browser_search(
                                 args.get("query", ""),
@@ -4705,76 +5052,22 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             tool_result = browser_extract(
                                 max_chars=int(args.get("max_chars", 8000) or 8000),
                             )
-                        elif name == "browser_extract_tables":
-                            _raw_tables = browser_extract_tables()
-                            try:
-                                _page_data = json.loads(_raw_tables) if isinstance(_raw_tables, str) else {}
-                            except (json.JSONDecodeError, TypeError):
-                                _page_data = {}
-                            if not _page_data.get("tables"):
-                                tool_result = json.dumps({
-                                    "ok": False,
-                                    "error_code": "FETCH-001",
-                                    "message": (
-                                        "当前页面未检测到 <table> 元素。"
-                                        "请先 browser_navigate 到目标页面并确认表格已渲染，"
-                                        "或改用 fetch_table 抓取静态页面。"
-                                    ),
-                                }, ensure_ascii=False)
-                            else:
-                                _src_title = str(_page_data.get("title") or "").strip()
-                                _src_host = str(_page_data.get("url") or "")
-                                try:
-                                    _src_host = urllib.parse.urlparse(_src_host).netloc
-                                except Exception:
-                                    pass
-                                tool_result = self._tool_register_extracted_source(
-                                    _page_data["tables"],
-                                    str(args.get("source_name") or "").strip(),
-                                    _src_title or _src_host or "网页表格",
-                                )
-                                if json.loads(tool_result).get("ok"):
-                                    _has_sources = True
-                        elif name == "fetch_table":
-                            from data.table_extract import fetch_url_tables, TableExtractError
-
-                            _url = str(args.get("url") or "").strip()
-                            try:
-                                _validated_url = _validate_url(_url)
-                                _grids = fetch_url_tables(
-                                    _validated_url,
-                                    timeout=int(args.get("timeout", 30) or 30),
-                                )
-                            except ValueError as _exc:
-                                tool_result = json.dumps({
-                                    "ok": False,
-                                    "error_code": "FETCH-001",
-                                    "message": f"链接不可用: {_exc}",
-                                }, ensure_ascii=False)
-                            except TableExtractError as _exc:
-                                tool_result = json.dumps({
-                                    "ok": False,
-                                    "error_code": _exc.code,
-                                    "message": _exc.message,
-                                }, ensure_ascii=False)
-                            else:
-                                if not _grids:
-                                    tool_result = json.dumps({
-                                        "ok": False,
-                                        "error_code": "FETCH-001",
-                                        "message": (
-                                            "链接内容中未检测到表格。若是 JavaScript 渲染页面，"
-                                            "请先 browser_navigate 打开页面，再调用 browser_extract_tables。"
-                                        ),
-                                    }, ensure_ascii=False)
-                                else:
-                                    tool_result = self._tool_register_extracted_source(
-                                        _grids,
-                                        str(args.get("source_name") or "").strip(),
-                                        _url,
-                                    )
-                                    if json.loads(tool_result).get("ok"):
-                                        _has_sources = True
+                        elif name in {"fetch_table", "browser_extract_tables"}:
+                            tool_result = _web.execute(
+                                name, args, extract_browser=browser_extract_tables,
+                                register=self._tool_register_extracted_source,
+                            )
+                            if tool_result.get("registered"):
+                                _has_sources = True
+                                tool_sources = [{
+                                    "type": "MCP 数据表" if tool_result["source_url"].startswith('mcp://') else "网页原表",
+                                    "title": tool_result["source_name"], "source": tool_result["source_url"],
+                                    **({} if tool_result["source_url"].startswith('mcp://') else {"url": tool_result["source_url"]}),
+                                    "source_id": tool_result["source_id"], "fetched_at": tool_result["fetched_at"],
+                                    "snippet": ", ".join(tool_result["table_names"]),
+                                }]
+                                yield {"type": "data_refs", "tool": name, "call_id": tc.id, "refs": tool_sources,
+                                       "registered_source_id": tool_result["source_id"]}
                         elif name == "browser_screenshot":
                             _ss_dir = content_data_path("outputs", "browser_screenshots")
                             os.makedirs(_ss_dir, exist_ok=True)
@@ -4882,8 +5175,10 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                 args, allowed_artifacts=_allowed_tool_result_artifacts,
                             )
                         elif name == "search_mcp_tools":
+                            _still_live = _mcp_intake.live(_route.grants)
                             matches = search_mcp_catalog(
-                                _mcp_catalog,
+                                [entry for entry in _mcp_catalog if entry['name'] not in _mcp_intake.failed
+                                 and _still_live.get(entry['name']) == _route.grants.get(entry['name'])],
                                 args.get("query", ""),
                                 server=args.get("server", ""),
                                 limit=args.get("limit", 5),
@@ -5970,9 +6265,23 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             from agent.tools.business.diagram import handle_get_diagram
                             tool_result = handle_get_diagram(args, session_id=self._session_id)
                         elif name.startswith("mcp__"):
-                            tool_result = self._mcp_manager.call_tool(name, args)
+                            tool_result, tool_sources = _mcp_intake.call(
+                                _route.grants[name], args, shared=_shared_read, solo=len(_parsed_tools) == 1,
+                            )
+                            if tool_result.get('retry_with_new_query'):
+                                _route.attempted.discard(name)
+                            if _mcp_intake.last_pages and self._session_id:
+                                _, original, _ = persist_large_tool_result(
+                                    self._session_id, name, _mcp_intake.last_pages,
+                                    runtime=self._workspace_runtime(), force=True, deduplicate=True,
+                                )
+                                if original:
+                                    tool_artifacts.append(original)
+                                    tool_result['evidence_id'] = original['artifact_id']
+                            if tool_sources:
+                                yield {"type": "data_refs", "tool": name, "call_id": tc.id, "refs": tool_sources}
                             recorder = getattr(self, "_mcp_discovery_recorder", None)
-                            if recorder is not None:
+                            if recorder is not None and not tool_result.get('reused') and tool_result.get('network_calls') != 0:
                                 recorder([name], _mcp_catalog_version, used=True)
                         else:
                             tool_result = f"Unknown tool: {name}"
@@ -5996,10 +6305,18 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         )
                         if _recoverable_team_state:
                             _consecutive_errors = 0
+                            _last_failed_signature = ""
+                            _repeat_failures = 0
                         else:
-                            _consecutive_errors += 1
+                            _is_infra = isinstance(exc, (OSError, MemoryError, ConnectionError))
+                            tool_result += _note_tool_failure(name, args, runtime_fault=_is_infra)
                     else:
                         _consecutive_errors = 0
+                        if isinstance(tool_result, str) and classify_tool_error(tool_result, name):
+                            tool_result += _note_tool_failure(name, args, runtime_fault=False)
+                        elif not isinstance(tool_result, dict) or tool_result.get('ok', True):
+                            _last_failed_signature = ""
+                            _repeat_failures = 0
                         _result_preview = str(tool_result)[:120].replace("\n", " ")
                         log.info("[tool] %s OK  %.2fs  result=%r", name, time.monotonic() - _tool_t0, _result_preview)
 
@@ -6007,6 +6324,8 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         _vr = yield from self._handle_browser_verification(name, args, tool_result)
                         if _vr is not None:
                             tool_result = _vr
+                    if name in {"browser_search", "browse_webpage", "browser_navigate", "browser_extract"}:
+                        tool_result = _web.observe(name, tool_result)
 
                     envelope = self._make_execution_tool_result(
                         name,
@@ -6076,9 +6395,31 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                             }
                         elif output_review and (_sql_review_mode == "output_contract" or _check_metric_binding):
                             query_diagnostics = {"output_review": output_review}
+                    if _delivery is not None and envelope.ok:
+                        if name == 'query_data' and _captured_reads:
+                            try:
+                                export_info = _delivery.results.remember(
+                                    *_captured_reads[0], sql=str(args.get('sql') or ''))
+                                if export_info.get('result_ref'):
+                                    _delivery.note_query_result(export_info['result_ref'], _captured_reads[0][1])
+                            except Exception as exc:
+                                log.warning('[delivery] Cannot snapshot query result: %s', type(exc).__name__)
+                                export_info = {'export_unavailable': 'A complete snapshot was not available.'}
+                            query_diagnostics = {**(query_diagnostics or {}), **export_info}
+                            _delivery_used = max(
+                                _iteration / max(1, self.MAX_ITERATIONS),
+                                min(1.0, max(0.0, (time.monotonic() - _run_start) / max(1.0, _MAX_RUN_SECONDS))),
+                            )
+                            _delivery_diag = _delivery.diagnostics(budget_used=_delivery_used)
+                            if _delivery_diag:
+                                query_diagnostics['file_delivery'] = _delivery_diag
+                        elif name in ('workspace_write_file', 'workspace_edit_file') and isinstance(tool_result, dict):
+                            _delivery.note_text_write(tool_result)
+                    _captured_reads.clear()
                     yield {
                         "type": "tool_audit",
                         "tool": name,
+                        "call_id": tc.id,
                         "ok": envelope.ok,
                         "error": envelope.error,
                         "summary": envelope.summary,
@@ -6091,7 +6432,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         "mcp_summary_contract": envelope.debug.get("mcp_summary_contract"),
                         "recovery": recovery,
                     }
-                    if envelope.ok:
+                    if envelope.ok and not (isinstance(tool_result, dict) and tool_result.get("preview_only")):
                         _successful_tool_names.add(name)
                     messages.append({
                         "role": "tool",
@@ -6105,7 +6446,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                     for hook_event in hook_events:
                         yield hook_event
                     _hook_prompt_backlog.extend(hook_prompts)
-                    yield {"type": "tool_end", "tool": name}
+                    yield {"type": "tool_end", "tool": name, "call_id": tc.id}
                     if not _outline_proposed and not _ask_user_issued:
                         yield {"type": "agent_activity", "message": self._tt("正在思考下一步…", "Thinking…")}
 
@@ -6122,20 +6463,52 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
 
             # ── Final text response ───────────────────────────────────────────
             else:
+                # Deliverables first: a draft answer is never evidence of delivery,
+                # and unfinished files must not be abandoned early by prose gates.
+                if _delivery is not None:
+                    delivery_status = _delivery.verify()
+                    if not delivery_status['complete']:
+                        _wall_left = _MAX_RUN_SECONDS - (time.monotonic() - _run_start)
+                        if _iteration + 1 < self.MAX_ITERATIONS and _wall_left > 15:
+                            if _delivery.nudges < 5:
+                                _delivery.nudges += 1
+                                _delivery.retried = True
+                                _nudge_payload = dict(delivery_status)
+                                _stale = _delivery.stale_exports()
+                                if _stale:
+                                    _nudge_payload['stale_after_newer_query'] = _stale
+                                messages.append({
+                                    'role': 'user', 'content': '[FILE DELIVERY CHECK] '
+                                    + json.dumps(_nudge_payload, ensure_ascii=False) + '\n'
+                                    + _delivery.reminder(self.MAX_ITERATIONS - _iteration - 1),
+                                })
+                            # Nudge budget left OR reminders exhausted: never publish an unverified
+                            # draft and never kill the session early while rounds remain.
+                            yield {'type': 'agent_activity', 'message': self._tt(
+                                '正在核对并补齐交付文件…', 'Checking outstanding deliverables…',
+                            )}
+                            continue
+                        _incomplete = delivery_status['missing'] + delivery_status['invalid']
+                        yield {'type': 'error', 'code': 'delivery_incomplete', 'message': self._tt(
+                            '文件未交付或校验失败：', 'Missing or invalid deliverables: ',
+                        ) + ', '.join(_incomplete)}
+                        yield {'type': 'done'}
+                        return
+
                 _missing_skill_tools = _missing_required_skill_tools(
                     trusted_skill_name, _successful_tool_names,
                 )
-                if _missing_skill_tools:
+                if _missing_skill_tools and _skill_tool_gate_retries < 2 and _iteration + 1 < self.MAX_ITERATIONS:
+                    _skill_tool_gate_retries += 1
                     messages.extend([
                         {"role": "assistant", "content": full_content},
                         {
                             "role": "user",
                             "content": (
-                                "[QUALITY GATE] Do not finish yet. The activated "
-                                f"Skill requires successful tool(s): "
-                                f"{', '.join(_missing_skill_tools)}. Call the "
-                                "required tool now, fix any tool error, and only "
-                                "then provide the final answer."
+                                "[QUALITY GATE] The activated Skill prefers successful tool(s): "
+                                f"{', '.join(_missing_skill_tools)}. Call the tool once now if it helps answer "
+                                "the question, or save any requested files first. If the tool is unavailable "
+                                "or not needed for the requested files, proceed with what you have."
                             ),
                         },
                     ])
@@ -6148,20 +6521,20 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                 _missing_response_contract = _missing_skill_response_contract(
                     trusted_skill_name, full_content,
                 )
-                if _missing_response_contract:
-                    _last_missing_response_contract = _missing_response_contract
-                    _force_text_only = True
+                _last_missing_response_contract = _missing_response_contract
+                if _missing_response_contract and _skill_contract_retries < 2 and _iteration + 1 < self.MAX_ITERATIONS:
+                    _skill_contract_retries += 1
+                    _force_text_only = False
                     messages.extend([
                         {"role": "assistant", "content": full_content},
                         {
                             "role": "user",
                             "content": (
-                                "[QUALITY GATE] The analysis tool succeeded, "
-                                "but the final answer is incomplete. Add all of "
-                                "the following using ONLY existing tool results:\n- "
+                                "[QUALITY GATE] If requested files still need saving or updating, call the tools "
+                                "to save them first. Then make sure the final answer states all of the following "
+                                "using ONLY existing tool results:\n- "
                                 + "\n- ".join(_missing_response_contract)
-                                + "\nDo not call tools again. State the direction, "
-                                "significance, and that correlation does not imply "
+                                + "\nState the direction, significance, and that correlation does not imply "
                                 "causation."
                             ),
                         },
@@ -6254,7 +6627,11 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                 # still unsupported afterwards is disclosed in a footnote.
                 if (_successful_tool_names | self._turn_state().get("data_tools", set())) & NUMBER_EVIDENCE_TOOLS:
                     _ev_texts, _ctx_texts = collect_number_evidence(messages)
-                    _all_number_evidence = [*_ev_texts, *self._turn_state().get("number_evidence", [])]
+                    _all_number_evidence = [
+                        *_ev_texts,
+                        *self._collect_persisted_number_evidence(messages),
+                        *self._turn_state().get("number_evidence", []),
+                    ]
                     _unsupported_keys, _unsupported_total = audit_report_numbers(
                         full_content, _all_number_evidence, _ctx_texts,
                     )
@@ -6317,6 +6694,9 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                 for chart_item in pending_charts:
                     yield {"type": "chart_html", **chart_item}
 
+                if _delivery is not None:
+                    full_content = _delivery.links(full_content)
+                    yield {'type': 'text_delta', 'content': full_content}
                 yield {"type": "text", "content": full_content}
                 log.info("[run] finished normally  model=%s", self.model)
 
@@ -6345,6 +6725,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             )
             yield {
                 "type": "error",
+                "code": "iteration_limit",
                 "message": (
                     "分析未完成：必需工具未成功执行（"
                     + "、".join(_missing_skill_tools)
@@ -6360,6 +6741,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             )
             yield {
                 "type": "error",
+                "code": "iteration_limit",
                 "message": (
                     "分析已执行，但最终结论仍缺少："
                     + "、".join(_last_missing_response_contract)

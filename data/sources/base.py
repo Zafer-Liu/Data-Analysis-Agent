@@ -11,6 +11,7 @@ import pandas as pd
 
 MAX_DISPLAY_ROWS = 200   # max rows shown to the LLM in query results
 MAX_DISPLAY_COLUMNS = 30
+MAX_DISPLAY_COLWIDTH = 160
 
 
 class DataSource:
@@ -86,7 +87,11 @@ class DataSource:
             return "Query returned no results."
         total = len(df)
         preview = df.head(MAX_DISPLAY_ROWS)
-        text = preview.to_string(index=False, max_cols=MAX_DISPLAY_COLUMNS)
+        text = preview.to_string(
+            index=False,
+            max_cols=MAX_DISPLAY_COLUMNS,
+            max_colwidth=MAX_DISPLAY_COLWIDTH,
+        )
         if total > MAX_DISPLAY_ROWS:
             text += f"\n\n... showing {MAX_DISPLAY_ROWS} of {total} rows"
         return text
