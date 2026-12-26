@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>智析Agent</title>
-<link rel="icon" href="{{ url_for('static', filename='Images/icon.png') }}">
+<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='Images/brand-eye-favicon.svg', v='v1.7.2') }}">
+<link rel="alternate icon" href="{{ url_for('static', filename='favicon.ico', v='v1.7.2') }}">
 <script src="{{ url_for('static', filename='js/theme_bootstrap.js', v='v1.7.2') }}"></script>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/agent_chat.css', v='v1.7.2') }}">
 {% if desktop_lifecycle_enabled %}
@@ -28,12 +29,19 @@
 </head>
 <body data-cloud-managed="{{ '1' if is_cloud_managed else '0' }}" data-run-mode="{{ run_mode }}">
 <div class="layout">
+  <div class="mobile-sidebar-backdrop" id="mobile-sidebar-backdrop" data-action="closeMobileSidebar" aria-hidden="true"></div>
 
   <!-- ── Sidebar ──────────────────────────────────────────────── -->
   <aside class="sidebar sidebar-hub" id="app-sidebar">
     <div class="sb-main">
       <header class="sb-brand">
-        <img class="sb-brand-icon" src="/static/Images/icon.png" alt="智析 Agent">
+        <span class="sb-brand-icon brand-eye" id="sb-brand-eye" data-brand-eye data-eye-variant="compact" data-eye-surface="dark" aria-hidden="true">
+          <svg class="brand-eye-svg brand-eye-svg--compact" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+            <path class="eye-fill-primary" d="M 8.0 60.0 C 22.8 40.5, 42.2 31.8, 60.0 31.8 C 73.2 31.8, 86.0 36.2, 95.8 44.3 C 96.3 44.7, 95.9 45.2, 95.2 44.8 C 85.4 39.2, 72.8 35.9, 60.0 35.9 C 42.6 35.9, 25.0 43.8, 13.4 60.0 C 25.0 76.2, 42.6 84.1, 60.0 84.1 C 77.4 84.1, 95.0 76.2, 106.1 60.0 C 95.5 49.4, 79.6 44.9, 60.0 44.9 C 49.6 44.9, 44.6 51.6, 44.6 60.0 C 44.6 68.6, 51.1 75.4, 60.0 75.4 C 68.2 75.4, 74.6 69.2, 75.1 60.0 C 75.2 58.1, 74.9 56.2, 74.3 54.6 L 78.3 53.7 C 79.0 55.7, 79.3 57.8, 79.3 60.0 C 79.3 71.4, 70.8 79.4, 60.0 79.4 C 48.6 79.4, 40.5 70.9, 40.5 60.0 C 40.5 49.2, 47.4 40.9, 60.0 40.9 C 81.2 40.9, 98.2 46.0, 112.0 60.0 C 97.2 79.5, 77.8 88.2, 60.0 88.2 C 42.2 88.2, 22.8 79.5, 8.0 60.0 Z" />
+            <path class="eye-fill-accent" d="M 57.8 45.4 C 47.9 46.2, 42.8 52.6, 42.8 60.5 C 42.8 69.7, 50.2 75.7, 60.4 75.7 C 64.2 75.7, 67.6 74.6, 70.2 72.6 C 67.8 73.5, 64.6 73.8, 61.2 73.5 C 52.7 72.7, 46.9 67.4, 46.9 59.8 C 46.9 53.1, 51.0 47.5, 57.8 45.4 Z" />
+          </svg>
+          <canvas class="brand-eye-canvas" aria-hidden="true"></canvas>
+        </span>
         <div class="sb-brand-text">
           <span class="sb-brand-name" data-i18n="app.title">智析 Agent</span>
           <span class="sb-brand-tagline" data-i18n="app.subtitle">Intelligent Analysis Agent</span>
@@ -41,7 +49,7 @@
       </header>
 
       <section class="sb-status">
-        <button class="sb-status-row" id="session-row" data-action="openSidebarDrawer:sessions"
+        <button type="button" class="sb-status-row" id="session-row" data-action="openSidebarDrawer:sessions"
                 title="查看会话文件">
           <span class="sb-status-dot on"></span>
           <span class="sb-status-label" data-i18n="sidebar.session">会话</span>
@@ -60,11 +68,11 @@
           <select class="sb-status-select native-model-select" id="model-sel-sidebar" aria-label="Sidebar model" hidden>
             <option value="" data-i18n="sidebar.model_placeholder">— 选择模型 —</option>
           </select>
-          <button class="sb-status-iconbtn" data-i18n-title="modal.settings.title"
-                  title="模型设置" data-action="openOverlay:ov-settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+          <button type="button" class="sb-status-iconbtn" data-i18n-title="modal.settings.title"
+                  title="模型设置" data-action="openOverlay:ov-settings"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
         </div>
 
-        <button class="sb-status-row" id="src-row" data-action="openSidebarDrawer:sources"
+        <button type="button" class="sb-status-row" id="src-row" data-action="openSidebarDrawer:sources"
                 title="查看 / 连接数据源">
           <span class="sb-status-dot" id="src-dot"></span>
           <span class="sb-status-label" data-i18n="sidebar.datasource">数据源</span>
@@ -73,7 +81,7 @@
         </button>
         <span id="src-hint" hidden data-i18n="sidebar.hint.noconn">请上传文件或连接数据库</span>
 
-        <button class="sb-status-row" id="mcp-sidebar-card" data-action="openMcpSettings"
+        <button type="button" class="sb-status-row" id="mcp-sidebar-card" data-action="openMcpSettings"
                 title="点击管理 MCP 工具服务器">
           <span class="sb-status-dot" id="mcp-dot"></span>
           <span class="sb-status-label">MCP</span>
@@ -82,7 +90,7 @@
         </button>
         <span id="mcp-status-hint" hidden>点击管理 MCP 工具服务器</span>
 
-        <button class="sb-status-row" id="ws-sidebar-card" data-action="openWorkspace"
+        <button type="button" class="sb-status-row" id="ws-sidebar-card" data-action="openWorkspace"
                 title="点击挂载 / 查看工作目录">
           <span class="sb-status-dot" id="ws-dot"></span>
           <span class="sb-status-label" data-i18n="sidebar.workspace">工作目录</span>
@@ -94,37 +102,37 @@
       </section>
 
       <nav class="sb-nav" aria-label="Agent navigation">
-        <button class="sb-nav-item active" data-sidebar-nav="agent" data-action="setSidebarNav:agent">
-          <span class="sb-nav-icon"><svg viewBox="0 0 24 24"><path d="M12 3L4 14h7l-1 7 8-11h-7l1-7z"/></svg></span><span class="sb-nav-label" data-i18n="sidebar.agent_mode">Agent 模式</span>
+        <button type="button" class="sb-nav-item active" data-sidebar-nav="agent" data-action="setSidebarNav:agent">
+          <span class="sb-nav-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3L4 14h7l-1 7 8-11h-7l1-7z"/></svg></span><span class="sb-nav-label" data-i18n="sidebar.agent_mode">Agent 模式</span>
         </button>
-        <button class="sb-nav-item" data-sidebar-nav="skills" data-action="openPanel:skills">
-          <span class="sb-nav-icon"><svg viewBox="0 0 24 24"><path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/></svg></span><span class="sb-nav-label">Skills</span>
+        <button type="button" class="sb-nav-item" data-sidebar-nav="skills" data-action="openPanel:skills">
+          <span class="sb-nav-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/></svg></span><span class="sb-nav-label">Skills</span>
         </button>
-        <button class="sb-nav-item" data-sidebar-nav="knowledge" data-action="openPanel:knowledge">
-          <span class="sb-nav-icon"><svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h6v17H6a2 2 0 0 1-2-2V5z"/><path d="M20 5a2 2 0 0 0-2-2h-6v17h6a2 2 0 0 0 2-2V5z"/></svg></span><span class="sb-nav-label" data-i18n="sidebar.knowledge">业务知识库</span>
+        <button type="button" class="sb-nav-item" data-sidebar-nav="knowledge" data-action="openPanel:knowledge">
+          <span class="sb-nav-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h6v17H6a2 2 0 0 1-2-2V5z"/><path d="M20 5a2 2 0 0 0-2-2h-6v17h6a2 2 0 0 0 2-2V5z"/></svg></span><span class="sb-nav-label" data-i18n="sidebar.knowledge">业务知识库</span>
         </button>
-        <button class="sb-nav-item" data-sidebar-nav="mcp" data-action="openPanel:mcp">
-          <span class="sb-nav-icon"><svg viewBox="0 0 24 24"><path d="M9 2v6M15 2v6M9 18v4M15 18v4M5 8h14v5a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4V8z"/></svg></span><span class="sb-nav-label">MCP</span>
+        <button type="button" class="sb-nav-item" data-sidebar-nav="mcp" data-action="openPanel:mcp">
+          <span class="sb-nav-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 2v6M15 2v6M9 18v4M15 18v4M5 8h14v5a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4V8z"/></svg></span><span class="sb-nav-label">MCP</span>
         </button>
-        <button class="sb-nav-item" data-sidebar-nav="history" data-action="openSidebarDrawer:sessions">
-          <span class="sb-nav-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><span class="sb-nav-label" data-i18n="sidebar.history">历史对话</span>
+        <button type="button" class="sb-nav-item" data-sidebar-nav="history" data-action="openSidebarDrawer:sessions">
+          <span class="sb-nav-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><span class="sb-nav-label" data-i18n="sidebar.history">历史对话</span>
         </button>
-        <button class="sb-nav-item" data-sidebar-nav="business-canvas" data-action="openBusinessCanvas">
-          <span class="sb-nav-icon"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span><span class="sb-nav-label" data-i18n="sidebar.business_canvas">商业画布</span>
+        <button type="button" class="sb-nav-item" data-sidebar-nav="business-canvas" data-action="openBusinessCanvas">
+          <span class="sb-nav-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span><span class="sb-nav-label" data-i18n="sidebar.business_canvas">商业画布</span>
         </button>
-        <button class="sb-nav-item" data-sidebar-nav="help" data-action="openInstruction">
-          <span class="sb-nav-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 1.5-2.5 2-2.5 3.5"/><circle cx="12" cy="17" r=".5" fill="currentColor"/></svg></span><span class="sb-nav-label" data-i18n="sidebar.help">帮助文档</span>
+        <button type="button" class="sb-nav-item" data-sidebar-nav="help" data-action="openInstruction">
+          <span class="sb-nav-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 1.5-2.5 2-2.5 3.5"/><circle cx="12" cy="17" r=".5" fill="currentColor"/></svg></span><span class="sb-nav-label" data-i18n="sidebar.help">帮助文档</span>
         </button>
       </nav>
-      <button class="sr-only-action" id="temp-prompt-entry" data-action="openOverlay:ov-temp-prompt"
+      <button type="button" class="sr-only-action" id="temp-prompt-entry" data-action="openOverlay:ov-temp-prompt"
               title="为当前对话临时设定一段补充指令" aria-hidden="true" tabindex="-1"></button>
 
       <footer class="sb-footer">
-        <div class="sb-footer-meta" style="font-size:var(--fs-xs);font-weight:600;color:var(--color-sidebar-fg);opacity:.85">v1.7.2 LTS · <a href="https://www.zaferliu.me" target="_blank" rel="noopener noreferrer" style="color:#a78bfa;text-decoration:none;font-weight:700;font-size:calc(var(--fs-xs) * 1.05)">@Zafer_Liu</a></div>
+        <div class="sb-footer-meta">v1.7.2 LTS · <a href="https://www.zaferliu.me" target="_blank" rel="noopener noreferrer">@Zafer_Liu</a></div>
         {% if is_cloud_managed or run_mode == 'desktop' %}
         <div class="sb-account-wrap">
         <div class="sb-account" id="sb-account" data-action="toggleAccountMenu" role="button" tabindex="0" aria-haspopup="true" aria-expanded="false">
-          <div class="sb-account-avatar" id="sb-account-avatar">👤</div>
+          <div class="sb-account-avatar" id="sb-account-avatar"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg></div>
           <div class="sb-account-info">
             <div class="sb-account-name" id="sb-account-name" data-i18n="account.loading">加载中…</div>
             <div class="sb-account-mode" id="sb-account-mode">{{ '网页版' if is_cloud_managed else '桌面版' }}</div>
@@ -133,21 +141,21 @@
         </div>
         <div class="sb-account-menu" id="sb-account-menu" hidden role="menu">
           <div class="sb-account-menu-item" data-action="showQuotaDetail" role="menuitem">
-            <span class="sb-am-icon">📊</span>
+            <span class="sb-am-icon sb-am-icon-line" aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 19V9M10 19V5M16 19v-7M22 19V3"/></svg></span>
             <span data-i18n="account.my_quota">我的额度</span>
             <span class="sb-am-value" id="sb-quota-mini">--</span>
           </div>
           <div class="sb-account-menu-item" data-action="showInvitePanel" role="menuitem">
-            <span class="sb-am-icon">🎁</span>
+            <span class="sb-am-icon sb-am-icon-line" aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/></svg></span>
             <span data-i18n="account.invite">邀请好友</span>
           </div>
           <div class="sb-account-menu-item" data-action="showSponsorPanel" role="menuitem">
-            <span class="sb-am-icon sb-am-icon-line" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.7-7.5 1.1-1.1a5.5 5.5 0 0 0 0-7.8Z"/></svg></span>
+            <span class="sb-am-icon sb-am-icon-line" aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.7-7.5 1.1-1.1a5.5 5.5 0 0 0 0-7.8Z"/></svg></span>
             <span data-i18n="account.sponsor">赞助支持</span>
           </div>
           <div class="sb-account-menu-divider"></div>
           <div class="sb-account-menu-item sb-account-menu-danger" data-action="cloudLogout" role="menuitem">
-            <span class="sb-am-icon">🚪</span>
+            <span class="sb-am-icon sb-am-icon-line" aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></span>
             <span data-i18n="account.logout">退出登录</span>
           </div>
         </div>
@@ -155,7 +163,7 @@
         {% elif run_mode == 'local' %}
         <div class="sb-account-wrap">
         <div class="sb-account sb-account-local" id="sb-account" data-action="toggleAccountMenu" role="button" tabindex="0" aria-haspopup="true" aria-expanded="false">
-          <div class="sb-account-avatar">💻</div>
+          <div class="sb-account-avatar sb-account-avatar--local"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/></svg></div>
           <div class="sb-account-info">
             <div class="sb-account-name" id="sb-account-name" data-i18n="account.local">本地运行</div>
             <div class="sb-account-mode" id="sb-account-mode" data-i18n="account.no_login">无需登录</div>
@@ -168,20 +176,20 @@
         </div>
         {% endif %}
         <div class="sb-footer-actions">
-          <button class="sb-iconbtn sb-footer-update" data-action="openOverlay:ov-update" data-i18n="sidebar.check_update"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg><span data-i18n="sidebar.check_update">检查更新</span></button>
-          <button class="sb-iconbtn sb-footer-community" type="button" data-action="openOverlay:ov-community"
-                  title="社群" data-i18n-title="sidebar.community"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 21l2-5.5A8.5 8.5 0 1 1 21 11.5z"/></svg></button>
-          <button class="sb-iconbtn sb-footer-settings" data-action="openOverlay:ov-app-settings"
-                  title="设置" data-i18n-title="sidebar.settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
-          <button class="sb-iconbtn" id="lang-toggle" data-action="toggleLang">EN</button>
-          <button class="sb-iconbtn" id="theme-toggle" data-action="toggleTheme" title="Dark mode"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
+          <button type="button" class="sb-iconbtn sb-footer-update" data-action="openOverlay:ov-update"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg><span data-i18n="sidebar.check_update">检查更新</span></button>
+          <button type="button" class="sb-iconbtn sb-footer-community" data-action="openOverlay:ov-community"
+                  title="社群" aria-label="社群" data-i18n-title="sidebar.community"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 21l2-5.5A8.5 8.5 0 1 1 21 11.5z"/></svg></button>
+          <button type="button" class="sb-iconbtn sb-footer-settings" data-action="openOverlay:ov-app-settings"
+                  title="设置" aria-label="设置" data-i18n-title="sidebar.settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+          <button type="button" class="sb-iconbtn" id="lang-toggle" data-action="toggleLang" aria-label="切换语言">EN</button>
+          <button type="button" class="sb-iconbtn" id="theme-toggle" data-action="toggleTheme" title="Dark mode" aria-label="切换深浅色主题"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></button>
         </div>
       </footer>
     </div>
 
     <div class="sb-drawer collapsed" id="sb-drawer" data-drawer-panel="sessions">
       <header class="sb-drawer-head">
-        <button class="sb-drawer-collapse" data-action="closeSidebarDrawer" title="收回">‹</button>
+        <button type="button" class="sb-drawer-collapse" data-action="closeSidebarDrawer" title="收回">‹</button>
         <div class="sb-drawer-title">
           <strong id="sb-drawer-title">会话文件</strong>
           <span>可随时收回，不影响主对话。</span>
@@ -189,23 +197,23 @@
       </header>
 
       <div class="sb-drawer-tabs">
-        <button class="sb-drawer-tab active" data-drawer-tab="sessions" data-action="setDrawerTab:sessions">会话文件</button>
-        <button class="sb-drawer-tab" data-drawer-tab="sources" data-action="setDrawerTab:sources">数据链接</button>
+        <button type="button" class="sb-drawer-tab active" data-drawer-tab="sessions" data-action="setDrawerTab:sessions">会话文件</button>
+        <button type="button" class="sb-drawer-tab" data-drawer-tab="sources" data-action="setDrawerTab:sources">数据链接</button>
       </div>
 
       <div class="sb-drawer-body">
         <section class="sb-drawer-page active" data-drawer-page="sessions">
           <div class="sb-actions-row">
-            <button class="sb-btn sb-btn-ghost" data-action="newChat"
-                    data-i18n="sidebar.new_chat"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="sidebar.new_chat">新对话</span></button>
-            <button class="sb-btn sb-btn-ghost" data-action="openSaveDialog"
-                    title="保存当前对话" data-i18n="sidebar.save"><svg viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg><span data-i18n="sidebar.save">保存</span></button>
+            <button type="button" class="sb-btn sb-btn-ghost" data-action="newChat"
+                    data-i18n="sidebar.new_chat"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="sidebar.new_chat">新对话</span></button>
+            <button type="button" class="sb-btn sb-btn-ghost" data-action="openSaveDialog"
+                    title="保存当前对话" data-i18n="sidebar.save"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg><span data-i18n="sidebar.save">保存</span></button>
           </div>
           <div class="sb-history">
             <div class="sb-history-head">
               <span data-i18n="sidebar.saved_sessions">已保存对话</span>
-              <button class="sb-history-refresh" data-action="loadSavedList"
-                      title="刷新" data-i18n-title="sidebar.refresh"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg></button>
+              <button type="button" class="sb-history-refresh" data-action="loadSavedList"
+                      title="刷新" data-i18n-title="sidebar.refresh"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg></button>
             </div>
             <div id="saved-list" class="sb-history-list">
               <div class="saved-empty" data-i18n="sidebar.loading">加载中…</div>
@@ -215,30 +223,30 @@
 
         <section class="sb-drawer-page" data-drawer-page="sources">
           <div class="sb-actions-row">
-            <button class="sb-btn sb-btn-ghost" data-action="openSaveWarehouseDialog"
-                    title="保存当前数据源组合"><svg viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg><span>保存</span></button>
-            <button class="sb-btn sb-btn-ghost" data-action="loadWarehouseList"
-                    title="刷新已保存数据仓库"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg><span>刷新</span></button>
+            <button type="button" class="sb-btn sb-btn-ghost" data-action="openSaveWarehouseDialog"
+                    title="保存当前数据源组合"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg><span>保存</span></button>
+            <button type="button" class="sb-btn sb-btn-ghost" data-action="loadWarehouseList"
+                    title="刷新已保存数据仓库"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg><span>刷新</span></button>
           </div>
           <div class="sb-dropdown" id="sb-add-src">
-            <button class="sb-btn sb-btn-primary sb-btn-block"
+            <button type="button" class="sb-btn sb-btn-primary sb-btn-block"
                     data-action="toggleAddSrc"
                     aria-haspopup="true" aria-expanded="false">
-              <span><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> <span data-i18n="sidebar.add_source">添加数据源</span></span>
+              <span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> <span data-i18n="sidebar.add_source">添加数据源</span></span>
               <span class="sb-dropdown-caret">▾</span>
             </button>
             <div class="sb-dropdown-menu" role="menu">
-              <button class="sb-dropdown-item" data-action="openOverlay:ov-excel"   data-i18n="sidebar.upload"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5M12 3v12"/></svg><span data-i18n="sidebar.upload">上传 Excel / CSV</span></button>
-              <button class="sb-dropdown-item" data-action="openOverlay:ov-db"      data-i18n="sidebar.connect_db"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"/></svg><span data-i18n="sidebar.connect_db">连接 SQL 数据库</span></button>
-              <button class="sb-dropdown-item" data-action="openOverlay:ov-gsheets" data-i18n="sidebar.connect_gsheets"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg><span data-i18n="sidebar.connect_gsheets">连接 Google Sheets</span></button>
-              <button class="sb-dropdown-item" data-action="openOverlay:ov-feishu" data-i18n="sidebar.connect_feishu"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg><span data-i18n="sidebar.connect_feishu">连接飞书多维表格</span></button>
-              <button class="sb-dropdown-item" data-action="openOverlay:ov-api"     data-i18n="sidebar.connect_api"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span data-i18n="sidebar.connect_api">连接自定义 API</span></button>
+              <button type="button" class="sb-dropdown-item" data-action="openOverlay:ov-excel"   data-i18n="sidebar.upload"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5M12 3v12"/></svg><span data-i18n="sidebar.upload">上传 Excel / CSV</span></button>
+              <button type="button" class="sb-dropdown-item" data-action="openOverlay:ov-db"      data-i18n="sidebar.connect_db"><svg aria-hidden="true" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"/></svg><span data-i18n="sidebar.connect_db">连接 SQL 数据库</span></button>
+              <button type="button" class="sb-dropdown-item" data-action="openOverlay:ov-gsheets" data-i18n="sidebar.connect_gsheets"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg><span data-i18n="sidebar.connect_gsheets">连接 Google Sheets</span></button>
+              <button type="button" class="sb-dropdown-item" data-action="openOverlay:ov-feishu" data-i18n="sidebar.connect_feishu"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></svg><span data-i18n="sidebar.connect_feishu">连接飞书多维表格</span></button>
+              <button type="button" class="sb-dropdown-item" data-action="openOverlay:ov-api"     data-i18n="sidebar.connect_api"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg><span data-i18n="sidebar.connect_api">连接自定义 API</span></button>
               <hr class="sb-dropdown-sep">
-              <button class="sb-dropdown-item" data-action="openWorkspace" data-i18n="sidebar.mount_workspace"><svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span data-i18n="sidebar.mount_workspace">挂载工作目录</span></button>
+              <button type="button" class="sb-dropdown-item" data-action="openWorkspace" data-i18n="sidebar.mount_workspace"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span data-i18n="sidebar.mount_workspace">挂载工作目录</span></button>
               <hr class="sb-dropdown-sep" id="sb-disc-sep" hidden>
-              <button class="sb-dropdown-item sb-dropdown-item--danger"
+              <button type="button" class="sb-dropdown-item sb-dropdown-item--danger"
                       id="btn-disc" hidden data-action="disconnectSrc"
-                      data-i18n="sidebar.disconnect"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg><span data-i18n="sidebar.disconnect">断开连接</span></button>
+                      data-i18n="sidebar.disconnect"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg><span data-i18n="sidebar.disconnect">断开连接</span></button>
             </div>
           </div>
           <div id="source-list-wrap" hidden>
@@ -262,9 +270,9 @@
     <!-- ── Skills 独立面板 ─────────────────────────────────────────── -->
     <div class="sb-panel collapsed" id="sb-panel-skills" data-panel="skills">
       <header class="sb-drawer-head">
-        <button class="sb-drawer-collapse" data-action="closePanel:skills" title="收回">‹</button>
+        <button type="button" class="sb-drawer-collapse" data-action="closePanel:skills" title="收回">‹</button>
         <div class="sb-drawer-title">
-          <strong><svg viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg> Skills</strong>
+          <strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/></svg> Skills</strong>
           <span>选择技能后发送消息</span>
         </div>
       </header>
@@ -274,7 +282,7 @@
                autocomplete="off">
         <button class="sb-panel-filter-btn" id="skill-filter-btn" type="button"
                 title="按标签筛选" aria-haspopup="true" aria-expanded="false" aria-label="按标签筛选技能">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18l-7 8v8l-4-2v-6L3 4z"/></svg>
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18l-7 8v8l-4-2v-6L3 4z"/></svg>
           <span class="sb-panel-filter-count" id="skill-filter-count" hidden></span>
         </button>
         <button class="sb-panel-search-btn" id="skill-new-btn" type="button" title="新建自定义 Skill">＋</button>
@@ -290,7 +298,7 @@
       <div class="skill-drawer-card">
         <div class="skill-drawer-head">
           <strong id="skill-modal-title">Skill 详情</strong>
-          <button class="skill-drawer-close" data-action="closeSkillModal">×</button>
+          <button type="button" class="skill-drawer-close" data-action="closeSkillModal">×</button>
         </div>
         <div class="skill-drawer-body" id="skill-modal-body">
           <!-- 分组：基本信息 -->
@@ -314,14 +322,14 @@
             <div class="skill-form-row-two">
               <div class="skill-form-col" style="display:none">
                 <label for="skill-form-icon" class="skill-form-label">图标</label>
-                <input id="skill-form-icon" type="text" placeholder="🧩" class="skill-form-input skill-form-icon" maxlength="8">
+                <input id="skill-form-icon" type="text" placeholder="" class="skill-form-input skill-form-icon" maxlength="8">
               </div>
               <div class="skill-form-col">
                 <label class="skill-form-label">允许工具</label>
                 <div class="skill-tools-multiselect" id="skill-form-tools-wrapper">
                   <div class="skill-tools-trigger" id="skill-form-tools-trigger" tabindex="0">
                     <span class="skill-tools-trigger-label" id="skill-form-tools-label">全部允许</span>
-                    <svg class="skill-tools-trigger-arrow" width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <svg aria-hidden="true" class="skill-tools-trigger-arrow" width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
                   </div>
                   <div class="skill-tools-dropdown hidden" id="skill-form-tools-dropdown">
                     <div class="skill-tools-search-wrap">
@@ -350,9 +358,9 @@
           <div id="skill-form-msg" class="skill-form-msg"></div>
         </div>
         <div class="skill-drawer-foot" id="skill-modal-footer">
-          <button class="btn-sm btn-sm-ghost" data-action="closeSkillModal">取消</button>
-          <button class="btn-sm btn-sm-danger hidden" id="skill-delete-btn">删除</button>
-          <button class="btn-sm btn-sm-primary" id="skill-save-btn">保存</button>
+          <button type="button" class="btn-sm btn-sm-ghost" data-action="closeSkillModal">取消</button>
+          <button type="button" class="btn-sm btn-sm-danger hidden" id="skill-delete-btn">删除</button>
+          <button type="button" class="btn-sm btn-sm-primary" id="skill-save-btn">保存</button>
         </div>
       </div>
     </div>
@@ -360,9 +368,9 @@
     <!-- ── Knowledge 独立面板 ──────────────────────────────────────── -->
     <div class="sb-panel collapsed" id="sb-panel-knowledge" data-panel="knowledge">
       <header class="sb-drawer-head">
-        <button class="sb-drawer-collapse" data-action="closePanel:knowledge" title="收回">‹</button>
+        <button type="button" class="sb-drawer-collapse" data-action="closePanel:knowledge" title="收回">‹</button>
         <div class="sb-drawer-title">
-          <strong><svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h6v17H6a2 2 0 0 1-2-2V5z"/><path d="M20 5a2 2 0 0 0-2-2h-6v17h6a2 2 0 0 0 2-2V5z"/></svg> 业务知识库</strong>
+          <strong><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h6v17H6a2 2 0 0 1-2-2V5z"/><path d="M20 5a2 2 0 0 0-2-2h-6v17h6a2 2 0 0 0 2-2V5z"/></svg> 业务知识库</strong>
           <span>指标定义、业务规则和背景知识</span>
         </div>
       </header>
@@ -379,14 +387,14 @@
                     <span class="kb-category-caret">▾</span>
                   </button>
                 </div>
-                <button class="btn-sm btn-sm-primary kb-upload-parse-btn" data-action="kbOpenImport">上传文档解析</button>
+                <button type="button" class="btn-sm btn-sm-primary kb-upload-parse-btn" data-action="kbOpenImport">上传文档解析</button>
               </div>
             </div>
           </div>
           <div class="kb-tabs">
-            <button class="kb-tab active" data-action="kbSwitchTab:metrics"><svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg> <span data-i18n="kb.tab.metrics">指标定义</span></button>
-            <button class="kb-tab"        data-action="kbSwitchTab:rules"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg> <span data-i18n="kb.tab.rules">业务规则</span></button>
-            <button class="kb-tab"        data-action="kbSwitchTab:notes"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg> <span data-i18n="kb.tab.notes">背景知识</span></button>
+            <button type="button" class="kb-tab active" data-action="kbSwitchTab:metrics"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg> <span data-i18n="kb.tab.metrics">指标定义</span></button>
+            <button type="button" class="kb-tab"        data-action="kbSwitchTab:rules"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg> <span data-i18n="kb.tab.rules">业务规则</span></button>
+            <button type="button" class="kb-tab"        data-action="kbSwitchTab:notes"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg> <span data-i18n="kb.tab.notes">背景知识</span></button>
           </div>
         </div>
 
@@ -395,8 +403,8 @@
           <div class="kb-toolbar">
             <span class="kb-count" id="kb-metrics-count">—</span>
             <div class="f-row-gap6">
-              <button class="btn-sm btn-sm-ghost"   data-action="kbRefresh:metrics"  title="刷新列表"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg> 刷新</button>
-              <button class="btn-sm btn-sm-primary" data-action="kbOpenForm:metrics"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> 新增指标</button>
+              <button type="button" class="btn-sm btn-sm-ghost"   data-action="kbRefresh:metrics"  title="刷新列表"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg> 刷新</button>
+              <button type="button" class="btn-sm btn-sm-primary" data-action="kbOpenForm:metrics"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> 新增指标</button>
             </div>
           </div>
           <div class="kb-list" id="kb-list-metrics">
@@ -409,8 +417,8 @@
           <div class="kb-toolbar">
             <span class="kb-count" id="kb-rules-count">—</span>
             <div class="f-row-gap6">
-              <button class="btn-sm btn-sm-ghost"   data-action="kbRefresh:rules"  title="刷新列表"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg> 刷新</button>
-              <button class="btn-sm btn-sm-primary" data-action="kbOpenForm:rules"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> 新增规则</button>
+              <button type="button" class="btn-sm btn-sm-ghost"   data-action="kbRefresh:rules"  title="刷新列表"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg> 刷新</button>
+              <button type="button" class="btn-sm btn-sm-primary" data-action="kbOpenForm:rules"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> 新增规则</button>
             </div>
           </div>
           <div class="kb-list" id="kb-list-rules">
@@ -423,8 +431,8 @@
           <div class="kb-toolbar">
             <span class="kb-count" id="kb-notes-count">—</span>
             <div class="f-row-gap6">
-              <button class="btn-sm btn-sm-ghost"   data-action="kbRefresh:notes"  title="刷新列表"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg> 刷新</button>
-              <button class="btn-sm btn-sm-primary" data-action="kbOpenForm:notes"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> 新增背景知识</button>
+              <button type="button" class="btn-sm btn-sm-ghost"   data-action="kbRefresh:notes"  title="刷新列表"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg> 刷新</button>
+              <button type="button" class="btn-sm btn-sm-primary" data-action="kbOpenForm:notes"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> 新增背景知识</button>
             </div>
           </div>
           <div class="kb-list" id="kb-list-notes">
@@ -435,11 +443,11 @@
         <!-- ── Tab: import ── -->
         <div class="kb-panel hidden" id="kb-panel-import">
           <div class="kb-import-zone" id="kb-drop-zone">
-            <div class="kb-import-icon"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg></div>
+            <div class="kb-import-icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg></div>
             <div class="kb-import-hint">拖拽文件到此处，或点击选择</div>
             <div class="kb-import-sub">支持 .xlsx / .xls / .docx / .yaml / .yml；本体文件最大 256 KB</div>
             <input type="file" id="kb-file-input" accept=".xlsx,.xls,.docx,.yaml,.yml" class="hidden" data-change="kbOnFileSelect">
-            <button class="btn-sm btn-sm-primary f-mt10" data-action="kbPickFile">选择文件</button>
+            <button type="button" class="btn-sm btn-sm-primary f-mt10" data-action="kbPickFile">选择文件</button>
           </div>
 
           <div class="ds-loading hidden" id="kb-parsing" role="status" aria-live="polite">
@@ -455,7 +463,7 @@
               </div>
               <div class="f-kb-preview-btns">
                 <button type="button" class="btn-sm btn-sm-ghost" data-action="kbCancelImport">重新选择</button>
-                <button type="button" class="btn-sm btn-sm-primary" data-action="kbConfirmImport"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg> <span id="kb-confirm-label">全部入库</span></button>
+                <button type="button" class="btn-sm btn-sm-primary" data-action="kbConfirmImport"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg> <span id="kb-confirm-label">全部入库</span></button>
               </div>
             </div>
             <div class="kb-preview-list" id="kb-preview-list"></div>
@@ -470,7 +478,7 @@
             <div class="kb-import-section-head">
               <span class="f-section-title">已上传的源文件</span>
               <button type="button" class="kb-import-refresh" data-action="kbLoadFiles" title="刷新源文件">
-                <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>
                 <span>刷新</span>
               </button>
             </div>
@@ -484,13 +492,13 @@
         <div class="kb-inline-form collapsed" id="kb-inline-form">
           <div class="kb-inline-form-head">
             <strong id="kb-form-title">新增指标</strong>
-            <button class="kb-inline-form-close" data-action="kbCancelForm" title="取消"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+            <button type="button" class="kb-inline-form-close" data-action="kbCancelForm" title="取消"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
           </div>
           <!-- Vue knowledge island 接管：首次打开时按需挂载并渲染 #kb-form-body -->
           <div id="kb-form-body"></div>
           <div class="kb-inline-form-actions">
-            <button class="btn-sm btn-sm-ghost" data-action="kbCancelForm">取消</button>
-            <button class="btn-sm btn-sm-primary" id="kb-submit-btn" data-action="kbSubmitForm">保存</button>
+            <button type="button" class="btn-sm btn-sm-ghost" data-action="kbCancelForm">取消</button>
+            <button type="button" class="btn-sm btn-sm-primary" id="kb-submit-btn" data-action="kbSubmitForm">保存</button>
           </div>
         </div>
       </div>
@@ -499,9 +507,9 @@
     <!-- ── MCP 独立面板 ────────────────────────────────────────────── -->
     <div class="sb-panel collapsed" id="sb-panel-mcp" data-panel="mcp">
       <header class="sb-drawer-head">
-        <button class="sb-drawer-collapse" data-action="closePanel:mcp" title="收回">‹</button>
+        <button type="button" class="sb-drawer-collapse" data-action="closePanel:mcp" title="收回">‹</button>
         <div class="sb-drawer-title">
-          <strong><svg viewBox="0 0 24 24"><path d="M9 2v6M15 2v6M9 18v4M15 18v4M5 8h14v5a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4V8z"/></svg> MCP 工具服务器</strong>
+          <strong><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 2v6M15 2v6M9 18v4M15 18v4M5 8h14v5a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4V8z"/></svg> MCP 工具服务器</strong>
           <span>配置外部工具服务</span>
         </div>
       </header>
@@ -510,7 +518,7 @@
         <div class="settings-sec">
           <div class="f-mcp-refresh-row settings-sec-title">
             <span>已配置的服务器</span>
-            <span class="f-mcp-refresh-link" data-action="loadMcpServers"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg> 刷新</span>
+            <span class="f-mcp-refresh-link" data-action="loadMcpServers"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg> 刷新</span>
           </div>
           <div id="mcp-server-list" class="f-mcp-server-list">
             <div class="f-loading-text">加载中…</div>
@@ -519,19 +527,19 @@
 
         <!-- Add server form — Vue island 接管 #mcp-form-fields -->
         <div class="settings-sec">
-          <div class="add-custom-toggle" id="mcp-add-toggle" data-action="toggleMcpAddForm"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> 添加 MCP 服务器</div>
+          <div class="add-custom-toggle" id="mcp-add-toggle" data-action="toggleMcpAddForm"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg> 添加 MCP 服务器</div>
           <div class="add-custom-form" id="mcp-add-form">
             <div class="f-form-title" id="mcp-form-title">添加服务器</div>
 
             <!-- Unified smart-fill area -->
             <div class="mcp-smart-area">
-              <div class="mcp-smart-label"><svg viewBox="0 0 24 24"><path d="M12 3l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/></svg> 智能填充</div>
+              <div class="mcp-smart-label"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/></svg> 智能填充</div>
 
               <!-- Tab bar -->
               <div class="mcp-fill-tabs">
-                <button class="mcp-fill-tab active" id="mcp-tab-local"  data-action="switchMcpTab:local"><svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> 本地位置</button>
-                <button class="mcp-fill-tab"        id="mcp-tab-paste"  data-action="switchMcpTab:paste"><svg viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg> 粘贴内容</button>
-                <button class="mcp-fill-tab"        id="mcp-tab-presets" data-action="switchMcpTab:presets"><svg viewBox="0 0 24 24"><path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/></svg> 常用预设</button>
+                <button type="button" class="mcp-fill-tab active" id="mcp-tab-local"  data-action="switchMcpTab:local"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> 本地位置</button>
+                <button type="button" class="mcp-fill-tab"        id="mcp-tab-paste"  data-action="switchMcpTab:paste"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg> 粘贴内容</button>
+                <button type="button" class="mcp-fill-tab"        id="mcp-tab-presets" data-action="switchMcpTab:presets"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/></svg> 常用预设</button>
               </div>
 
               <!-- Tab: local path -->
@@ -540,7 +548,7 @@
                 <div class="f-mcp-scan-row">
                   <input type="text" id="mcp-scan-path" class="f-item-flex"
                     placeholder="例如：C:\Users\you\MCP\playwright">
-                  <button class="btn-sm btn-sm-primary" id="mcp-scan-btn" data-action="scanLocalMcp">扫描</button>
+                  <button type="button" class="btn-sm btn-sm-primary" id="mcp-scan-btn" data-action="scanLocalMcp">扫描</button>
                 </div>
                 <span id="mcp-scan-status"   class="f-scan-status"></span>
                 <div  id="mcp-scan-warnings" class="hidden f-warn-chip"></div>
@@ -559,7 +567,7 @@
                 <textarea id="mcp-smart-input" class="mcp-smart-input"
                   placeholder="例如：npx -y @modelcontextprotocol/server-filesystem /your/path&#10;或粘贴 JSON 配置、README 片段、curl 示例…"></textarea>
                 <div class="f-smart-hint-row">
-                  <button class="btn-sm btn-sm-primary" id="mcp-smart-btn" data-action="parseMcpConfig">智能填充</button>
+                  <button type="button" class="btn-sm btn-sm-primary" id="mcp-smart-btn" data-action="parseMcpConfig">智能填充</button>
                   <span id="mcp-smart-status" class="f-smart-status"></span>
                 </div>
                 <div id="mcp-smart-warnings" class="hidden f-warn-chip"></div>
@@ -590,7 +598,7 @@
             <!-- stdio fields -->
             <div id="mcp-stdio-fields" class="f-flex-col-gap8">
               <div class="f-warn-chip">
-                ⚠️ 安全提示：仅允许运行 uvx / uv / npx / node / python / python3 / deno 命令。args 和 env 中不得含有 Shell 元字符或危险环境变量。
+                安全提示：仅允许运行 uvx / uv / npx / node / python / python3 / deno 命令。args 和 env 中不得含有 Shell 元字符或危险环境变量。
               </div>
               <input type="text" id="mcp-command" placeholder="命令，例如 npx 或 uvx" data-input="updateMcpCmdPreview">
               <input type="text" id="mcp-args"    placeholder="参数（空格分隔），例如 -y @modelcontextprotocol/server-filesystem /tmp" data-input="updateMcpCmdPreview">
@@ -614,8 +622,8 @@
             <div class="msg-ok"  id="mcp-add-ok"></div>
             </div><!-- /#mcp-form-fields -->
             <div class="f-row-gap7">
-              <button class="btn-sm btn-sm-ghost"   data-action="toggleMcpAddForm">取消</button>
-              <button class="btn-sm btn-sm-primary" data-action="addMcpServer">保存并连接</button>
+              <button type="button" class="btn-sm btn-sm-ghost"   data-action="toggleMcpAddForm">取消</button>
+              <button type="button" class="btn-sm btn-sm-primary" data-action="addMcpServer">保存并连接</button>
             </div>
           </div>
         </div>
@@ -628,39 +636,53 @@
   <main class="main">
     {% if is_cloud_managed %}
     <div class="cloud-banner" id="cloudBanner">
-      <span class="cloud-banner-icon">⚠️</span>
+      <span class="cloud-banner-icon" aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4M12 17h.01"/></svg></span>
       <div class="cloud-banner-text">
         <strong>网页版本地存储：</strong>聊天中上传的 Excel/CSV 原件和对话记录优先保存到您授权的 Sage 文件夹；未授权或浏览器不支持时保存到浏览器本地数据库。服务器仅保留分析期间所需的临时副本。
       </div>
       <button class="cloud-storage-button" id="cloud-storage-button" type="button">选择本地文件夹</button>
-      <button class="cloud-banner-close" id="cloudBannerClose" title="关闭提示">×</button>
+      <button type="button" class="cloud-banner-close" id="cloudBannerClose" title="关闭提示">×</button>
     </div>
     {% endif %}
     <div class="chat-header">
-      <div>
-        <div class="chat-header-title" data-i18n="header.title">💬 对话分析</div>
-        <div class="chat-header-sub" id="hdr-sub" data-i18n="header.subtitle">连接数据源开始分析</div>
+      <div class="chat-header-lead">
+        <button type="button" class="hdr-btn mobile-menu-btn" id="mobile-sidebar-toggle" data-action="toggleMobileSidebar" aria-label="展开侧栏导航" aria-expanded="false" aria-controls="app-sidebar">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <div class="chat-header-title-group">
+          <div class="chat-header-title" data-i18n="header.title">对话分析</div>
+          <div class="chat-header-sub" id="hdr-sub" data-i18n="header.subtitle">连接数据源开始分析</div>
+        </div>
       </div>
       <div class="header-btns">
         <button class="hdr-btn feishu-session-indicator" id="feishu-session-indicator" type="button"
-                hidden title="管理当前对话的飞书机器人连接">🤖 飞书机器人</button>
-        <button class="hdr-btn" id="btn-focus-mode" data-action="toggleFocusMode"
-                title="隐藏左侧面板，专注对话">⛶ 专注对话</button>
-        <button class="hdr-btn" id="btn-job-history" data-action="openJobHistory"
+                hidden title="管理当前对话的飞书机器人连接"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01"/></svg><span>飞书机器人</span></button>
+        <button class="hdr-btn" id="btn-focus-mode" type="button" data-action="toggleFocusMode"
+                title="隐藏左侧面板，专注对话"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg><span class="hdr-btn-label">专注对话</span></button>
+        <button class="hdr-btn" id="btn-job-history" type="button" data-action="openJobHistory"
                 data-i18n="job.history.title">任务历史</button>
-        <button class="hdr-btn" id="btn-schema" data-action="openSchemaView" data-i18n="header.schema"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" class="icon-inline" xmlns="http://www.w3.org/2000/svg"><rect x="1" y="3" width="14" height="2.5" rx="1" fill="currentColor"/><rect x="1" y="7" width="14" height="2.5" rx="1" fill="currentColor" opacity=".7"/><rect x="1" y="11" width="9" height="2.5" rx="1" fill="currentColor" opacity=".45"/></svg>数据预览</button>
-   </div>
-   </div>
+        <button class="hdr-btn" id="btn-schema" type="button" data-action="openSchemaView" data-i18n="header.schema"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" class="icon-inline" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><rect x="1" y="3" width="14" height="2.5" rx="1" fill="currentColor"/><rect x="1" y="7" width="14" height="2.5" rx="1" fill="currentColor" opacity=".7"/><rect x="1" y="11" width="9" height="2.5" rx="1" fill="currentColor" opacity=".45"/></svg>数据预览</button>
+      </div>
+    </div>
 
     <div class="messages" id="messages">
       <div class="welcome" id="welcome">
-        <img src="/static/Images/icon.png" alt="智析 Agent" class="welcome-brand-logo">
+        <div class="welcome-logo-stage" role="img" aria-label="智析 Agent">
+          <span class="brand-eye welcome-brand-eye" id="welcome-brand-eye"
+                data-brand-eye data-eye-variant="hero" data-eye-surface="auto" aria-hidden="true">
+            <svg class="brand-eye-svg brand-eye-svg--hero" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+              <path class="eye-fill-primary" d="M 8.0 60.0 C 22.8 40.5, 42.2 31.8, 60.0 31.8 C 73.2 31.8, 86.0 36.2, 95.8 44.3 C 96.3 44.7, 95.9 45.2, 95.2 44.8 C 85.4 39.2, 72.8 35.9, 60.0 35.9 C 42.6 35.9, 25.0 43.8, 13.4 60.0 C 25.0 76.2, 42.6 84.1, 60.0 84.1 C 77.4 84.1, 95.0 76.2, 106.1 60.0 C 95.5 49.4, 79.6 44.9, 60.0 44.9 C 49.6 44.9, 44.6 51.6, 44.6 60.0 C 44.6 68.6, 51.1 75.4, 60.0 75.4 C 68.2 75.4, 74.6 69.2, 75.1 60.0 C 75.2 58.1, 74.9 56.2, 74.3 54.6 L 78.3 53.7 C 79.0 55.7, 79.3 57.8, 79.3 60.0 C 79.3 71.4, 70.8 79.4, 60.0 79.4 C 48.6 79.4, 40.5 70.9, 40.5 60.0 C 40.5 49.2, 47.4 40.9, 60.0 40.9 C 81.2 40.9, 98.2 46.0, 112.0 60.0 C 97.2 79.5, 77.8 88.2, 60.0 88.2 C 42.2 88.2, 22.8 79.5, 8.0 60.0 Z" />
+              <path class="eye-fill-accent" d="M 57.8 45.4 C 47.9 46.2, 42.8 52.6, 42.8 60.5 C 42.8 69.7, 50.2 75.7, 60.4 75.7 C 64.2 75.7, 67.6 74.6, 70.2 72.6 C 67.8 73.5, 64.6 73.8, 61.2 73.5 C 52.7 72.7, 46.9 67.4, 46.9 59.8 C 46.9 53.1, 51.0 47.5, 57.8 45.4 Z" />
+            </svg>
+            <canvas class="brand-eye-canvas" aria-hidden="true"></canvas>
+          </span>
+        </div>
         <h1 data-i18n="welcome.title">开始您的数据分析</h1>
         <p data-i18n-html="welcome.desc">连接数据库或上传 Excel，用自然语言提问，AI 会自动查询、分析并生成图表。<br>
            输入 <strong>/</strong> 可快速选择专属命令。</p>
         <div class="welcome-prompts">
           <section class="welcome-prompt-group" aria-labelledby="welcome-questions-label">
-            <h3 id="welcome-questions-label" data-i18n="welcome.questions">从一个问题开始</h3>
+            <h2 id="welcome-questions-label" data-i18n="welcome.questions">从一个问题开始</h2>
             <div class="hint-chips">
               <button type="button" class="hint-chip" data-action="fillHint" data-i18n="hint.sales_category">各品类的销售额是多少？</button>
               <button type="button" class="hint-chip" data-action="fillHint" data-i18n="hint.sales_trend">近12个月的销售趋势如何？</button>
@@ -669,13 +691,13 @@
             </div>
           </section>
           <section class="welcome-prompt-group" aria-labelledby="welcome-commands-label">
-            <h3 id="welcome-commands-label" data-i18n="welcome.commands">或试试分析技能</h3>
+            <h2 id="welcome-commands-label" data-i18n="welcome.commands">或试试分析技能</h2>
             <div class="hint-chips hint-chips-commands">
               <button type="button" class="hint-chip" data-action="fillSkillHint" data-skill="decile" data-i18n="hint.decile">对销售额做十分位分析</button>
               <button type="button" class="hint-chip" data-action="fillSkillHint" data-skill="tree" data-i18n="hint.tree">用 C4.5 决策树预测客户流失</button>
               <button type="button" class="hint-chip" data-action="fillSkillHint" data-skill="kmeans" data-i18n="hint.kmeans">对客户做聚类分析，K=3</button>
               <button type="button" class="hint-chip" data-action="fillSkillHint" data-skill="ppt" data-i18n="hint.ppt">生成销售业绩分析演示文稿</button>
-              <button type="button" class="hint-chip" data-action="fillSkillHint" data-skill="dashboard" data-i18n="hint.dashboard">生成可交互销售分析看板</button>
+              <button type="button" class="hint-chip hint-chip--span" data-action="fillSkillHint" data-skill="dashboard" data-i18n="hint.dashboard">生成可交互销售分析看板</button>
             </div>
           </section>
         </div>
@@ -685,19 +707,7 @@
 
     <!-- Input area -->
     <div class="input-area">
-      <!-- Skill picker: separate from slash commands by design. -->
-      <div class="skill-picker" id="skill-picker">
-        <div class="skill-picker-head">
-          <strong data-i18n="skills.header">选择技能</strong>
-          <button type="button" class="skill-picker-close" data-action="closeSkillPicker" aria-label="Close">×</button>
-        </div>
-        <input id="skill-picker-search" class="skill-picker-search" type="search"
-               data-i18n-ph="skills.search" placeholder="搜索技能"
-               autocomplete="off">
-        <div class="skill-picker-list" id="skill-picker-list"></div>
-      </div>
-
-      <!-- Model picker: custom surface so it matches the Skill picker. -->
+      <!-- Model picker: custom surface matching the Skill panel. -->
       <div class="model-picker" id="model-picker" role="dialog" aria-label="选择模型">
         <div class="skill-picker-head">
           <strong data-i18n="model_picker.header">选择模型</strong>
@@ -816,7 +826,7 @@
                 <span class="collapse-icon" aria-hidden="true">⤡</span>
               </button>
 
-              <button class="send-btn" id="send-btn" data-action="onSendOrStop"
+              <button type="button" class="send-btn" id="send-btn" data-action="onSendOrStop"
                 data-i18n-title="send.title" title="发送 (Enter)" aria-label="Send">
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M12 4L12 20 M12 4L6 10 M12 4L18 10" stroke="currentColor"
@@ -836,7 +846,7 @@
 <!-- Excel upload -->
 <div class="overlay" id="ov-excel">
   <div class="modal">
-    <div class="modal-title" data-i18n="modal.excel.title">📂 上传 Excel / CSV / PDF 文件</div>
+    <div class="modal-title" data-i18n="modal.excel.title">上传 Excel / CSV / PDF 文件</div>
     <div class="f-row">
       <label data-i18n="modal.excel.label">选择文件</label>
       <input type="file" id="xl-file" accept=".xlsx,.xls,.csv,.parquet,.pdf" multiple>
@@ -853,11 +863,11 @@
     <pre class="schema-box hidden" id="xl-schema"></pre>
     <div class="msg-err" id="xl-err"></div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost"   id="xl-cancel-btn" data-action="closeOverlay:ov-excel" data-i18n="modal.cancel">取消</button>
+      <button type="button" class="btn-sm btn-sm-ghost"   id="xl-cancel-btn" data-action="closeOverlay:ov-excel" data-i18n="modal.cancel">取消</button>
       {% if is_cloud_managed %}
-      <button class="btn-sm btn-sm-ghost" id="xl-sample-btn" data-action="loadSample" style="margin-right:auto">📊 加载示例数据</button>
+      <button type="button" class="btn-sm btn-sm-ghost" id="xl-sample-btn" data-action="loadSample" style="margin-right:auto">加载示例数据</button>
       {% endif %}
-      <button class="btn-sm btn-sm-primary" id="xl-btn"        data-action="uploadXl" disabled       data-i18n="modal.upload">上传</button>
+      <button type="button" class="btn-sm btn-sm-primary" id="xl-btn"        data-action="uploadXl" disabled       data-i18n="modal.upload">上传</button>
     </div>
   </div>
 </div>
@@ -865,7 +875,7 @@
 <!-- DB connect -->
 <div class="overlay" id="ov-db">
   <div class="modal">
-    <div class="modal-title" data-i18n="modal.db.title">🗄️ 连接 SQL 数据库</div>
+    <div class="modal-title" data-i18n="modal.db.title">连接 SQL 数据库</div>
     <div class="msg-ok hidden" id="db-status"></div>
     <div class="f-row">
       <label data-i18n="modal.db.name_label">显示名称（可选）</label>
@@ -886,8 +896,8 @@
     <pre class="schema-box hidden" id="db-schema"></pre>
     <div class="msg-err" id="db-err"></div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost"   id="db-cancel-btn" data-action="closeOverlay:ov-db" data-i18n="modal.cancel">取消</button>
-      <button class="btn-sm btn-sm-primary" id="db-btn"        data-action="connectDB"           data-i18n="modal.connect">连接</button>
+      <button type="button" class="btn-sm btn-sm-ghost"   id="db-cancel-btn" data-action="closeOverlay:ov-db" data-i18n="modal.cancel">取消</button>
+      <button type="button" class="btn-sm btn-sm-primary" id="db-btn"        data-action="connectDB"           data-i18n="modal.connect">连接</button>
     </div>
   </div>
 </div>
@@ -895,7 +905,7 @@
 <!-- Google Sheets connect -->
 <div class="overlay" id="ov-gsheets">
   <div class="modal">
-    <div class="modal-title" data-i18n="modal.gsheets.title">📊 连接 Google Sheets</div>
+    <div class="modal-title" data-i18n="modal.gsheets.title">连接 Google Sheets</div>
     <div class="msg-ok hidden" id="gsheets-status"></div>
     <div class="f-row">
       <label data-i18n="modal.gsheets.name_label">显示名称（可选）</label>
@@ -923,8 +933,8 @@
     <pre class="schema-box hidden" id="gsheets-schema"></pre>
     <div class="msg-err" id="gsheets-err"></div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost"   id="gsheets-cancel-btn" data-action="closeOverlay:ov-gsheets" data-i18n="modal.cancel">取消</button>
-      <button class="btn-sm btn-sm-primary" id="gsheets-btn"        data-action="connectGSheets"           data-i18n="modal.connect">连接</button>
+      <button type="button" class="btn-sm btn-sm-ghost"   id="gsheets-cancel-btn" data-action="closeOverlay:ov-gsheets" data-i18n="modal.cancel">取消</button>
+      <button type="button" class="btn-sm btn-sm-primary" id="gsheets-btn"        data-action="connectGSheets"           data-i18n="modal.connect">连接</button>
     </div>
   </div>
 </div>
@@ -932,7 +942,7 @@
 <!-- Feishu Bitable connect -->
 <div class="overlay" id="ov-feishu">
   <div class="modal">
-    <div class="modal-title" data-i18n="modal.feishu.title">🧾 连接飞书多维表格</div>
+    <div class="modal-title" data-i18n="modal.feishu.title">连接飞书多维表格</div>
     <div class="msg-ok hidden" id="feishu-status"></div>
     <div class="f-row">
       <label data-i18n="modal.feishu.name_label">显示名称（可选）</label>
@@ -960,8 +970,8 @@
     <pre class="schema-box hidden" id="feishu-schema"></pre>
     <div class="msg-err" id="feishu-err"></div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost"   id="feishu-cancel-btn" data-action="closeOverlay:ov-feishu" data-i18n="modal.cancel">取消</button>
-      <button class="btn-sm btn-sm-primary" id="feishu-btn"        data-action="connectFeishu"           data-i18n="modal.connect">连接</button>
+      <button type="button" class="btn-sm btn-sm-ghost"   id="feishu-cancel-btn" data-action="closeOverlay:ov-feishu" data-i18n="modal.cancel">取消</button>
+      <button type="button" class="btn-sm btn-sm-primary" id="feishu-btn"        data-action="connectFeishu"           data-i18n="modal.connect">连接</button>
     </div>
   </div>
 </div>
@@ -969,7 +979,7 @@
 <!-- Custom REST API connect -->
 <div class="overlay" id="ov-api">
   <div class="modal">
-    <div class="modal-title" data-i18n="modal.api.title">🔗 连接自定义 API</div>
+    <div class="modal-title" data-i18n="modal.api.title">连接自定义 API</div>
     <div class="msg-ok hidden" id="api-status"></div>
     <div class="f-row">
       <label data-i18n="modal.api.name_label">显示名称（可选）</label>
@@ -1001,8 +1011,8 @@
     <pre class="schema-box hidden" id="api-schema"></pre>
     <div class="msg-err" id="api-err"></div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost"   id="api-cancel-btn" data-action="closeOverlay:ov-api" data-i18n="modal.cancel">取消</button>
-      <button class="btn-sm btn-sm-primary" id="api-btn"        data-action="connectAPI"           data-i18n="modal.connect">连接</button>
+      <button type="button" class="btn-sm btn-sm-ghost"   id="api-cancel-btn" data-action="closeOverlay:ov-api" data-i18n="modal.cancel">取消</button>
+      <button type="button" class="btn-sm btn-sm-primary" id="api-btn"        data-action="connectAPI"           data-i18n="modal.connect">连接</button>
     </div>
   </div>
 </div>
@@ -1030,8 +1040,8 @@
     </div>
     <div class="modal-footer">
       <span class="preview-context-status hidden" id="preview-context-status"></span>
-      <button class="btn-sm btn-sm-primary hidden" id="preview-use-table" disabled>请先选择表</button>
-      <button class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-schema" data-i18n="modal.close">关闭</button>
+      <button type="button" class="btn-sm btn-sm-primary hidden" id="preview-use-table" disabled>请先选择表</button>
+      <button type="button" class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-schema" data-i18n="modal.close">关闭</button>
     </div>
   </div>
 </div>
@@ -1039,7 +1049,7 @@
 <!-- Settings modal -->
 <div class="overlay" id="ov-settings">
   <div class="modal">
-    <div class="modal-title" data-i18n="modal.settings.title">⚙ LLM模型</div>
+    <div class="modal-title" data-i18n="modal.settings.title">LLM 模型</div>
 
     <!-- Built-in providers -->
     <div class="settings-sec">
@@ -1115,14 +1125,14 @@
         <div class="msg-err" id="ac-err"></div>
         <div class="msg-ok"  id="ac-ok"></div>
         <div class="f-row-gap7">
-          <button class="btn-sm btn-sm-ghost"   data-action="toggleAddCustom" data-i18n="modal.cancel">取消</button>
-          <button class="btn-sm btn-sm-primary" data-action="addCustomModel"  data-i18n="modal.save_btn">保存</button>
+          <button type="button" class="btn-sm btn-sm-ghost"   data-action="toggleAddCustom" data-i18n="modal.cancel">取消</button>
+          <button type="button" class="btn-sm btn-sm-primary" data-action="addCustomModel"  data-i18n="modal.save_btn">保存</button>
         </div>
       </div>
     </div>
 
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-settings" data-i18n="modal.close">关闭</button>
+      <button type="button" class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-settings" data-i18n="modal.close">关闭</button>
     </div>
   </div>
 </div>
@@ -1130,7 +1140,7 @@
 <!-- Save session dialog -->
 <div class="overlay" id="ov-save">
   <div class="modal modal--w400">
-    <div class="modal-title" data-i18n="modal.save.title">💾 保存对话</div>
+    <div class="modal-title" data-i18n="modal.save.title">保存对话</div>
     <div class="f-row">
       <label data-i18n="modal.save.label">对话名称</label>
       <input type="text" id="save-name" data-i18n-ph="modal.save.ph"
@@ -1138,8 +1148,8 @@
     </div>
     <div class="msg-err" id="save-err"></div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost"   data-action="closeOverlay:ov-save" data-i18n="modal.cancel">取消</button>
-      <button class="btn-sm btn-sm-primary" data-action="saveSession"           data-i18n="modal.save_btn">保存</button>
+      <button type="button" class="btn-sm btn-sm-ghost"   data-action="closeOverlay:ov-save" data-i18n="modal.cancel">取消</button>
+      <button type="button" class="btn-sm btn-sm-primary" data-action="saveSession"           data-i18n="modal.save_btn">保存</button>
     </div>
   </div>
 </div>
@@ -1147,7 +1157,7 @@
 <!-- Save data warehouse dialog -->
 <div class="overlay" id="ov-save-warehouse">
   <div class="modal modal--w400">
-    <div class="modal-title">💾 保存数据仓库</div>
+    <div class="modal-title">保存数据仓库</div>
     <div class="f-row">
       <label>数据仓库名称</label>
       <input type="text" id="warehouse-save-name"
@@ -1155,8 +1165,8 @@
     </div>
     <div class="msg-err" id="warehouse-save-err"></div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-save-warehouse">取消</button>
-      <button class="btn-sm btn-sm-primary" data-action="saveDataWarehouse">保存</button>
+      <button type="button" class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-save-warehouse">取消</button>
+      <button type="button" class="btn-sm btn-sm-primary" data-action="saveDataWarehouse">保存</button>
     </div>
   </div>
 </div>
@@ -1175,8 +1185,8 @@
     </div>
     <div class="msg-err" id="rename-err"></div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-rename" data-i18n="modal.cancel">取消</button>
-      <button class="btn-sm btn-sm-primary" data-action="submitRenameSession" data-i18n="modal.rename.btn">重命名</button>
+      <button type="button" class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-rename" data-i18n="modal.cancel">取消</button>
+      <button type="button" class="btn-sm btn-sm-primary" data-action="submitRenameSession" data-i18n="modal.rename.btn">重命名</button>
     </div>
   </div>
 </div>
@@ -1192,8 +1202,8 @@
     <div class="session-delete-warning">{% if is_cloud_managed %}删除后，这条对话及其关联上传原件会从已授权的 Sage 文件夹和浏览器本地索引中移除，无法恢复。{% else %}归档后，这条对话及其图表、导出、上传等文件会进入「设置 → 存储」的回收站，可随时恢复；不会随保留策略自动清理。{% endif %}</div>
     <div class="msg-err" id="delete-session-err"></div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-delete-session">取消</button>
-      <button class="btn-sm session-delete-confirm" id="delete-session-confirm" data-action="confirmDeleteSession">归档</button>
+      <button type="button" class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-delete-session">取消</button>
+      <button type="button" class="btn-sm session-delete-confirm" id="delete-session-confirm" data-action="confirmDeleteSession">归档</button>
     </div>
   </div>
 </div>
@@ -1211,7 +1221,7 @@
         <span id="session-load-elapsed">0s</span>
       </div>
     </div>
-    <button class="btn-sm btn-sm-ghost session-load-cancel"
+    <button type="button" class="btn-sm btn-sm-ghost session-load-cancel"
             data-action="cancelLoadSession"
             data-i18n="session_load.cancel">终止加载</button>
   </div>
@@ -1220,29 +1230,32 @@
 <!-- Update modal -->
 <div class="overlay" id="ov-app-settings">
   <div class="modal app-settings-modal">
-    <div class="modal-title" data-i18n="modal.app_settings.title">⚙ 应用设置</div>
+    <div class="modal-head-row">
+      <div class="modal-title" data-i18n="modal.app_settings.title">应用设置</div>
+      <button type="button" class="modal-close-btn" data-action="closeOverlay:ov-app-settings" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+    </div>
     <div id="app-settings-root"></div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-app-settings" data-i18n="modal.close">关闭</button>
+      <button type="button" class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-app-settings" data-i18n="modal.close">关闭</button>
     </div>
   </div>
 </div>
 
 <div class="overlay" id="ov-update">
   <div class="modal modal--w540">
-    <div class="modal-title" data-i18n="modal.update.title">🔄 检查更新</div>
+    <div class="modal-title" data-i18n="modal.update.title">检查更新</div>
     <div id="update-state" class="update-state update-idle">
-      <span class="update-state-icon">💡</span>
+      <span class="update-state-icon" aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg></span>
       <span class="update-state-text" data-i18n="modal.update.idle">点击下方按钮检查是否有新版本</span>
     </div>
     <div class="update-version-info hidden" id="update-version-info"></div>
     <div class="update-assets hidden" id="update-assets"></div>
     <pre class="update-output hidden" id="update-output"></pre>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-update" data-i18n="modal.close">关闭</button>
+      <button type="button" class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-update" data-i18n="modal.close">关闭</button>
       <a class="btn-sm btn-sm-primary hidden" id="update-download-btn"
-         href="" target="_blank" rel="noopener" data-i18n="modal.update.download">⬇ 前往下载</a>
-      <button class="btn-sm btn-sm-primary" id="update-btn" data-action="runUpdate" data-i18n="modal.update.btn">🔍 检查更新</button>
+         href="" target="_blank" rel="noopener" data-i18n="modal.update.download">前往下载</a>
+      <button type="button" class="btn-sm btn-sm-primary" id="update-btn" data-action="runUpdate" data-i18n="modal.update.btn">检查更新</button>
     </div>
   </div>
 </div>
@@ -1253,21 +1266,21 @@
     <div class="modal-title" data-i18n="sidebar.community">社群</div>
     <div class="community-links">
       <a class="community-link-card" href="https://qm.qq.com/q/m4YLig3MYI" target="_blank" rel="noopener">
-        <span class="community-link-icon">🐧</span>
+        <span class="community-link-icon" aria-hidden="true">QQ</span>
         <span class="community-link-body">
           <strong>QQ</strong>
           <span class="community-link-ref">991636855</span>
         </span>
       </a>
       <a class="community-link-card" href="https://t.me/+cdRNfS68u9BlYjJl" target="_blank" rel="noopener">
-        <span class="community-link-icon">✈️</span>
+        <span class="community-link-icon" aria-hidden="true">TG</span>
         <span class="community-link-body">
           <strong>Telegram</strong>
           <span class="community-link-ref">t.me/+cdRNfS68u9BlYjJl</span>
         </span>
       </a>
       <a class="community-link-card" href="https://discord.gg/EEG4Sw7tde" target="_blank" rel="noopener">
-        <span class="community-link-icon">🎮</span>
+        <span class="community-link-icon" aria-hidden="true">DC</span>
         <span class="community-link-body">
           <strong>Discord</strong>
           <span class="community-link-ref">discord.gg/EEG4Sw7tde</span>
@@ -1275,7 +1288,7 @@
       </a>
     </div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-community" data-i18n="modal.close">关闭</button>
+      <button type="button" class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-community" data-i18n="modal.close">关闭</button>
     </div>
   </div>
 </div>
@@ -1283,13 +1296,13 @@
 <!-- ══ Model test failure modal ══════════════════════════════════════ -->
 <div class="overlay" id="ov-model-test">
   <div class="modal modal--w520">
-    <div class="modal-title" data-i18n="modal.model_test.fail_title">⚠ 模型连接测试失败</div>
+    <div class="modal-title" data-i18n="modal.model_test.fail_title">模型连接测试失败</div>
     <div class="model-test-meta" id="model-test-meta"></div>
     <pre class="model-test-error" id="model-test-error"></pre>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost" data-action="openOverlay:ov-settings"
+      <button type="button" class="btn-sm btn-sm-ghost" data-action="openOverlay:ov-settings"
               data-i18n="modal.model_test.open_settings">打开模型设置</button>
-      <button class="btn-sm btn-sm-primary" data-action="closeOverlay:ov-model-test"
+      <button type="button" class="btn-sm btn-sm-primary" data-action="closeOverlay:ov-model-test"
               data-i18n="modal.close">关闭</button>
     </div>
   </div>
@@ -1298,12 +1311,12 @@
 <!-- ══ Instruction modal (renders Instruction.md) ════════════════════ -->
 <div class="overlay" id="ov-instruction">
   <div class="modal instruction-modal">
-    <div class="modal-title" data-i18n="modal.instruction.title">📖 说明文档</div>
+    <div class="modal-title" data-i18n="modal.instruction.title">说明文档</div>
     <div class="instruction-body" id="instruction-body">
       <div class="instruction-loading" data-i18n="modal.instruction.loading">加载中…</div>
     </div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-instruction" data-i18n="modal.close">关闭</button>
+      <button type="button" class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-instruction" data-i18n="modal.close">关闭</button>
     </div>
   </div>
 </div>
@@ -1311,7 +1324,7 @@
 <!-- ══ Temporary Prompt Modal ════════════════════════════════════════ -->
 <div class="overlay" id="ov-temp-prompt">
   <div class="modal modal--w680">
-    <div class="modal-title">📝 临时 Prompt</div>
+    <div class="modal-title">临时 Prompt</div>
 
     <p class="tp-intro">
       为<strong>当前这次对话</strong>临时设定一段补充指令。启用后，它会在本次会话的
@@ -1334,13 +1347,13 @@
     </div>
 
     <div class="modal-footer tp-footer">
-      <button class="btn-sm btn-sm-ghost"   data-action="tpClear" title="清空并停用">清空</button>
+      <button type="button" class="btn-sm btn-sm-ghost"   data-action="tpClear" title="清空并停用">清空</button>
       <div class="f-spacer"></div>
-      <button class="btn-sm btn-sm-ghost"   id="tp-toggle-btn" data-action="tpToggle">启用</button>
-      <button class="btn-sm btn-sm-ghost"   id="tp-refine-btn" data-action="tpRefine"
-              title="先用模型把口语化描述整理成规范指令，再保存">✨ 智能整理后保存</button>
-      <button class="btn-sm btn-sm-primary" id="tp-save-btn"   data-action="tpSaveRaw">保存</button>
-      <button class="btn-sm btn-sm-ghost"   data-action="closeOverlay:ov-temp-prompt">关闭</button>
+      <button type="button" class="btn-sm btn-sm-ghost"   id="tp-toggle-btn" data-action="tpToggle">启用</button>
+      <button type="button" class="btn-sm btn-sm-ghost"   id="tp-refine-btn" data-action="tpRefine"
+              title="先用模型把口语化描述整理成规范指令，再保存">智能整理后保存</button>
+      <button type="button" class="btn-sm btn-sm-primary" id="tp-save-btn"   data-action="tpSaveRaw">保存</button>
+      <button type="button" class="btn-sm btn-sm-ghost"   data-action="closeOverlay:ov-temp-prompt">关闭</button>
     </div>
   </div>
 </div>
@@ -1348,11 +1361,11 @@
 <!-- ══ Workspace (workdir mount) Modal ══════════════════════════════ -->
 <div class="overlay" id="ov-workspace">
   <div class="modal modal--w560">
-    <div class="modal-title" data-i18n="modal.workspace.title">📁 挂载工作目录</div>
+    <div class="modal-title" data-i18n="modal.workspace.title">挂载工作目录</div>
 
     <!-- Safety notice -->
     <div class="ws-safety-notice">
-      <div class="ws-safety-icon">⚠️</div>
+      <div class="ws-safety-icon" aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4M12 17h.01"/></svg></div>
       <div class="ws-safety-text">
         <div class="ws-safety-title" data-i18n="modal.workspace.safety_title">安全提示</div>
         <div class="ws-safety-desc" data-i18n="modal.workspace.safety_desc">挂载后，Agent 将能读取该目录下的所有文件（.env / .ssh / .git / *.key 等敏感文件会被自动屏蔽）。请勿挂载包含系统文件或敏感配置的目录。</div>
@@ -1374,7 +1387,7 @@
         <input type="text" id="ws-path-input" class="f-item-flex"
                data-i18n-ph="modal.workspace.path_ph"
                placeholder="例如：C:\Users\xxx\projects\财务分析">
-        <button class="btn-sm btn-sm-ghost" data-action="pickWorkdir" data-i18n="modal.workspace.browse">浏览</button>
+        <button type="button" class="btn-sm btn-sm-ghost" data-action="pickWorkdir" data-i18n="modal.workspace.browse">浏览</button>
       </div>
       <div class="f-hint" id="ws-path-hint" data-i18n="modal.workspace.hint">输入项目文件夹的完整绝对路径，Agent 将直接读取目录内文件（无需上传）。与上传并行，可同时使用。</div>
     </div>
@@ -1392,8 +1405,8 @@
     <div class="msg-ok"  id="ws-ok"></div>
 
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost"   data-action="closeOverlay:ov-workspace" data-i18n="modal.close">关闭</button>
-      <button class="btn-sm btn-sm-primary" id="ws-mount-btn" data-action="mountWorkspace" data-i18n="modal.workspace.mount_btn">挂载</button>
+      <button type="button" class="btn-sm btn-sm-ghost"   data-action="closeOverlay:ov-workspace" data-i18n="modal.close">关闭</button>
+      <button type="button" class="btn-sm btn-sm-primary" id="ws-mount-btn" data-action="mountWorkspace" data-i18n="modal.workspace.mount_btn">挂载</button>
     </div>
   </div>
 </div>
@@ -1417,7 +1430,7 @@
   <div class="modal modal--w520 quota-modal">
     <div class="quota-heading">
       <div class="quota-heading-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24"><path d="M4 19V9"/><path d="M10 19V5"/><path d="M16 19v-7"/><path d="M22 19V3"/></svg>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 19V9"/><path d="M10 19V5"/><path d="M16 19v-7"/><path d="M22 19V3"/></svg>
       </div>
       <div>
         <div class="modal-title" data-i18n="account.my_quota">我的额度</div>
@@ -1433,7 +1446,7 @@
           </div>
           <div class="quota-meter-body">
             <div class="quota-detail-ring">
-              <svg viewBox="0 0 100 100" width="100" height="100">
+              <svg aria-hidden="true" viewBox="0 0 100 100" width="100" height="100">
                 <circle cx="50" cy="50" r="42" pathLength="100"/>
                 <circle id="quota-free-ring-fg" cx="50" cy="50" r="42" pathLength="100"/>
               </svg>
@@ -1456,7 +1469,7 @@
           </div>
           <div class="quota-meter-body">
             <div class="quota-detail-ring">
-              <svg viewBox="0 0 100 100" width="100" height="100">
+              <svg aria-hidden="true" viewBox="0 0 100 100" width="100" height="100">
                 <circle cx="50" cy="50" r="42" pathLength="100"/>
                 <circle id="quota-paid-ring-fg" cx="50" cy="50" r="42" pathLength="100"/>
               </svg>
@@ -1475,7 +1488,7 @@
       </div>
       <div class="quota-model-row" id="quota-model-row" hidden>
         <div class="quota-model-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M13 2 5.5 13H11l-1 9L18.5 10H13z"/></svg>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M13 2 5.5 13H11l-1 9L18.5 10H13z"/></svg>
         </div>
         <div class="quota-model-copy">
           <span data-i18n="account.quota.model_label">额度适用模型</span>
@@ -1490,7 +1503,7 @@
         <div class="quota-detail-card quota-detail-card--paid"><span data-i18n="account.quota.paid_balance">付费额度剩余</span><strong id="quota-detail-bonus-text">--</strong></div>
       </div>
       <div class="quota-reset-card" id="quota-detail-reset-row">
-        <div class="quota-reset-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
+        <div class="quota-reset-icon" aria-hidden="true"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
         <div class="quota-reset-copy">
           <span data-i18n="account.quota.reset">下次重置</span>
           <strong id="quota-detail-reset">--</strong>
@@ -1499,7 +1512,7 @@
       </div>
     </div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-quota" data-i18n="modal.close">关闭</button>
+      <button type="button" class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-quota" data-i18n="modal.close">关闭</button>
     </div>
   </div>
 </div>
@@ -1509,7 +1522,7 @@
   <div class="modal modal--w520 invite-modal">
     <div class="invite-heading">
       <div class="invite-heading-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24"><path d="M15 8a3 3 0 1 0-3-3 3 3 0 0 0 3 3Z"/><path d="M6 14a3 3 0 1 0-3-3 3 3 0 0 0 3 3Z"/><path d="M18 21a3 3 0 1 0-3-3 3 3 0 0 0 3 3Z"/><path d="m8.7 12.3 6.6 4.4M12.4 6.5 8.6 9.5"/></svg>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 8a3 3 0 1 0-3-3 3 3 0 0 0 3 3Z"/><path d="M6 14a3 3 0 1 0-3-3 3 3 0 0 0 3 3Z"/><path d="M18 21a3 3 0 1 0-3-3 3 3 0 0 0 3 3Z"/><path d="m8.7 12.3 6.6 4.4M12.4 6.5 8.6 9.5"/></svg>
       </div>
       <div>
         <div class="modal-title" data-i18n="account.invite">邀请好友</div>
@@ -1521,7 +1534,7 @@
         <div class="invite-section-label" data-i18n="account.invite.link_label">专属邀请链接</div>
         <div class="invite-link-box">
           <textarea id="invite-link-input" rows="2" readonly aria-label="专属邀请链接">正在生成…</textarea>
-          <button class="btn-sm btn-sm-primary" id="invite-copy-btn" data-action="copyInviteLink" data-i18n="account.invite.copy" disabled>复制链接</button>
+          <button type="button" class="btn-sm btn-sm-primary" id="invite-copy-btn" data-action="copyInviteLink" data-i18n="account.invite.copy" disabled>复制链接</button>
         </div>
       </div>
       <div class="invite-qr-panel">
@@ -1549,7 +1562,7 @@
       </div>
     </div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-invite" data-i18n="modal.close">关闭</button>
+      <button type="button" class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-invite" data-i18n="modal.close">关闭</button>
     </div>
   </div>
 </div>
@@ -1559,7 +1572,7 @@
   <div class="modal modal--w520 sponsor-modal" role="dialog" aria-modal="true" aria-labelledby="sponsor-title">
     <div class="sponsor-heading">
       <div class="sponsor-heading-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.7-7.5 1.1-1.1a5.5 5.5 0 0 0 0-7.8Z"/></svg>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.7-7.5 1.1-1.1a5.5 5.5 0 0 0 0-7.8Z"/></svg>
       </div>
       <div>
         <div class="modal-title" id="sponsor-title" data-i18n="account.sponsor">赞助支持</div>
@@ -1605,7 +1618,7 @@
         <div class="sponsor-crypto-content">
           <div class="sponsor-crypto-visual">
             <div class="sponsor-token-lockup"><strong>USDT</strong><span>X Layer</span></div>
-            <div class="sponsor-crypto-qr"><img id="sponsor-usdt-qr" alt="USDT X Layer收款二维码"></div>
+            <div class="sponsor-crypto-qr"><img id="sponsor-usdt-qr" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='168' height='168'/%3E" alt="USDT X Layer收款二维码"></div>
           </div>
           <div class="sponsor-crypto-detail">
             <div class="sponsor-network-row"><span data-i18n="account.sponsor.network">网络</span><strong>X Layer</strong></div>
@@ -1618,7 +1631,7 @@
             <div class="sponsor-contract-row">
               <span data-i18n="account.sponsor.contract">代币合约</span>
               <code id="sponsor-usdt-contract">—</code>
-              <button type="button" data-sponsor-copy="usdt_contract" data-i18n-title="account.sponsor.copy_contract" title="复制合约地址" aria-label="复制USDT合约地址"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/></svg></button>
+              <button type="button" data-sponsor-copy="usdt_contract" data-i18n-title="account.sponsor.copy_contract" title="复制合约地址" aria-label="复制USDT合约地址"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/></svg></button>
             </div>
             <div class="sponsor-network-warning" data-i18n="account.sponsor.warning_usdt">仅通过 X Layer 网络转入 USDT，其他网络可能导致资产丢失。自托管钱包通常需要少量 OKB 支付网络费。</div>
           </div>
@@ -1629,7 +1642,7 @@
         <div class="sponsor-crypto-content">
           <div class="sponsor-crypto-visual">
             <div class="sponsor-token-lockup"><strong>USDC</strong><span>X Layer</span></div>
-            <div class="sponsor-crypto-qr"><img id="sponsor-usdc-qr" alt="USDC X Layer收款二维码"></div>
+            <div class="sponsor-crypto-qr"><img id="sponsor-usdc-qr" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='168' height='168'/%3E" alt="USDC X Layer收款二维码"></div>
           </div>
           <div class="sponsor-crypto-detail">
             <div class="sponsor-network-row"><span data-i18n="account.sponsor.network">网络</span><strong>X Layer</strong></div>
@@ -1642,7 +1655,7 @@
             <div class="sponsor-contract-row">
               <span data-i18n="account.sponsor.contract">代币合约</span>
               <code id="sponsor-usdc-contract">—</code>
-              <button type="button" data-sponsor-copy="usdc_contract" data-i18n-title="account.sponsor.copy_contract" title="复制合约地址" aria-label="复制USDC合约地址"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/></svg></button>
+              <button type="button" data-sponsor-copy="usdc_contract" data-i18n-title="account.sponsor.copy_contract" title="复制合约地址" aria-label="复制USDC合约地址"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/></svg></button>
             </div>
             <div class="sponsor-network-warning" data-i18n="account.sponsor.warning_usdc">仅通过 X Layer 网络转入 USDC，其他网络可能导致资产丢失。自托管钱包通常需要少量 OKB 支付网络费。</div>
           </div>
@@ -1651,7 +1664,7 @@
 
     </div>
     <div class="modal-footer">
-      <button class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-sponsor" data-i18n="modal.close">关闭</button>
+      <button type="button" class="btn-sm btn-sm-ghost" data-action="closeOverlay:ov-sponsor" data-i18n="modal.close">关闭</button>
     </div>
   </div>
 </div>

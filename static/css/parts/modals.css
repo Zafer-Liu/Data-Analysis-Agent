@@ -65,7 +65,8 @@
   width: 20px; height: 20px; padding: 0; flex: 0 0 20px;
   display: grid; place-items: center; border-radius: 5px;
   border: 1px solid var(--color-border); background: var(--color-surface);
-  color: transparent; cursor: pointer; transition: all var(--t-fast);
+  color: transparent; cursor: pointer;
+  transition: background-color var(--t-fast), border-color var(--t-fast), color var(--t-fast);
 }
 .preview-tab-select:hover { border-color: var(--color-primary); }
 .preview-tab-select.selected {
@@ -79,7 +80,7 @@
   background: transparent; color: var(--color-text-soft);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   text-align: left; width: auto; flex: 1; min-width: 0;
-  transition: all .2s cubic-bezier(.2, .8, .2, 1);
+  transition: background-color var(--t-fast), color var(--t-fast), border-color var(--t-fast), transform var(--t-fast);
   display: flex; align-items: center; gap: 6px;
 }
 .preview-tab:hover {
@@ -1478,7 +1479,8 @@
 .provider-actions { display: flex; justify-content: flex-end; gap: 7px;
   padding: 8px 16px 12px; border-top: 1px solid var(--color-border-soft); }
 .btn-sm { padding: 6px 13px; font-size: var(--fs-sm); font-weight: 500; border: none;
-  border-radius: var(--radius-sm); cursor: pointer; transition: all var(--t-fast);
+  border-radius: var(--radius-sm); cursor: pointer;
+  transition: background-color var(--t-fast), border-color var(--t-fast), color var(--t-fast), transform var(--t-fast);
   display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
 .btn-sm svg { width: 13px; height: 13px; stroke: currentColor; fill: none;
   stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
@@ -1509,7 +1511,7 @@
 .add-custom-toggle { display: flex; align-items: center; justify-content: center; gap: 6px;
   border: 1px dashed #cbd5e1; border-radius: var(--radius-md); padding: 9px;
   font-size: var(--fs-md); color: var(--color-text-mute); cursor: pointer;
-  transition: all var(--t-fast); margin-top: 6px; }
+  transition: border-color var(--t-fast), color var(--t-fast), background-color var(--t-fast); margin-top: 6px; }
 .add-custom-toggle svg {
   width: 14px; height: 14px; stroke: currentColor; fill: none;
   stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
@@ -1974,7 +1976,8 @@
 .hdr-btn { background: transparent; border: 1px solid var(--color-border);
   border-radius: var(--radius-sm); padding: 6px 12px; font-size: var(--fs-sm);
   color: var(--color-text-mute); cursor: pointer;
-  display: flex; align-items: center; gap: 5px; transition: all var(--t-fast); }
+  display: flex; align-items: center; gap: 5px;
+  transition: background-color var(--t-fast), border-color var(--t-fast), color var(--t-fast); }
 .hdr-btn:hover { border-color: var(--color-primary); color: var(--color-primary); }
 
 /* (Legacy .sidebar-footer / .btn-update / .btn-lang rules removed — the
@@ -1982,12 +1985,12 @@
 
 /* ── Update modal ─────────────────────────────────────────────────── */
 .app-settings-modal {
-  width: min(880px, 96vw);
-  height: min(900px, calc(100vh - 32px));
-  height: min(900px, calc(100dvh - 32px));
-  max-height: calc(100vh - 32px);
-  max-height: calc(100dvh - 32px);
-  padding: 22px;
+  width: min(880px, 94vw);
+  height: min(680px, calc(100vh - 48px));
+  height: min(680px, calc(100dvh - 48px));
+  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
+  padding: 24px 26px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2022,8 +2025,8 @@
 }
 .app-settings-nav-item {
   width: 100%;
-  padding: 9px 10px;
-  border: 0;
+  padding: 9px 12px;
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-soft);
@@ -2035,10 +2038,15 @@
   justify-content: space-between;
   gap: 8px;
 }
+.app-settings-nav-item:hover:not(:disabled) {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
 .app-settings-nav-item.active {
   background: var(--color-primary-soft);
+  border-color: var(--color-primary-tint);
   color: var(--color-primary);
-  font-weight: 650;
+  font-weight: 600;
 }
 .app-settings-nav-item:disabled {
   cursor: not-allowed;
@@ -2918,6 +2926,27 @@
   margin-top: 2px;
   line-height: 1.4;
 }
+.mcp-read-policy, .mcp-read-policy label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-text-soft);
+}
+.mcp-read-policy { margin-top: 8px; }
+.mcp-read-policy input { flex: 1 1 148px; min-width: 0; }
+.mcp-read-policy select, .mcp-read-policy input {
+  padding: 5px 7px;
+  font: inherit;
+  max-width: 100%;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+}
+.mcp-read-policy :focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.mcp-read-policy :disabled { opacity: .6; cursor: not-allowed; }
 .mcp-tool-params {
   display: flex;
   flex-wrap: wrap;

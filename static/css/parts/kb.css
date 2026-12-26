@@ -1,3 +1,5 @@
+/* ── MCP modal ───────────────────────────────────────────────────── */
+.mcp-modal {
   width: 780px; max-width: 96vw; max-height: 92vh;
   display: flex; flex-direction: column; overflow-y: hidden;
 }
@@ -35,7 +37,8 @@
   border: none; background: transparent; cursor: pointer;
   padding: 8px 14px; font-size: var(--fs-md); font-weight: 500; color: var(--color-text-mute);
   border-bottom: 2px solid transparent; margin-bottom: -1px;
-  border-radius: 6px 6px 0 0; transition: all var(--t-fast);
+  border-radius: 6px 6px 0 0;
+  transition: color var(--t-fast), background-color var(--t-fast), border-color var(--t-fast);
   display: inline-flex; align-items: center; gap: 5px;
 }
 .kb-tab svg {
@@ -169,16 +172,16 @@
   background: var(--color-surface-2); border: 1px solid var(--color-border);
   border-radius: var(--radius-md); padding: 12px 14px;
   display: flex; flex-direction: column; gap: 6px;
-  transition: all .2s cubic-bezier(.2, .8, .2, 1);
+  transition: border-color var(--t-base), box-shadow var(--t-base), transform var(--t-base);
 }
 .kb-card:hover {
   border-color: var(--color-primary-tint);
-  box-shadow: 0 4px 12px rgba(59, 130, 246, .1), var(--shadow-xs);
+  box-shadow: var(--shadow-sm);
   transform: translateY(-1px);
 }
 [data-theme="dark"] .kb-card:hover {
-  border-color: rgba(96, 165, 250, .3);
-  box-shadow: 0 4px 12px rgba(96, 165, 250, .12), var(--shadow-xs);
+  border-color: var(--color-primary-tint);
+  box-shadow: var(--shadow-sm);
 }
 
 /* Entrance stagger, gated on the knowledge drawer being open. The animation
@@ -223,13 +226,13 @@
 }
 .kb-card-sql {
   font-size: var(--fs-xs); color: var(--color-text-dim);
-  background: #0f172a;
+  background: var(--color-code-bg);
   border-radius: var(--radius-sm); padding: 5px 9px; font-family: monospace;
   white-space: pre-wrap; word-break: break-all;
   max-height: 54px; overflow: hidden;
 }
 [data-theme="dark"] .kb-card-sql {
-  background: #0a0d1c;
+  background: #080C17;
   color: var(--color-text-mute);
 }
 
@@ -237,7 +240,7 @@
   border: 1px solid var(--color-border); background: var(--color-surface);
   border-radius: var(--radius-sm); padding: 4px 10px;
   font-size: var(--fs-sm); color: var(--color-text-mute); cursor: pointer;
-  transition: all .2s cubic-bezier(.2,.8,.2,1);
+  transition: border-color var(--t-fast), color var(--t-fast), background-color var(--t-fast), box-shadow var(--t-fast), transform var(--t-fast);
 }
 .kb-act-btn:hover {
   border-color: var(--color-primary); color: var(--color-primary);
@@ -256,7 +259,7 @@
   border-radius: var(--radius-lg);
   background: var(--color-primary-soft); padding: 36px 20px;
   display: flex; flex-direction: column; align-items: center; gap: 8px;
-  transition: all .25s cubic-bezier(.2,.8,.2,1); cursor: default;
+  transition: border-color var(--t-base), background-color var(--t-base), box-shadow var(--t-base); cursor: default;
   position: relative; overflow: hidden;
 }
 .kb-import-zone::before {
@@ -465,7 +468,7 @@
   color: var(--color-text);
 }
 .tp-textarea:focus {
-  outline: none; border-color: var(--color-accent, #6366f1);
+  outline: none; border-color: var(--color-primary);
 }
 .tp-meta {
   display: flex; justify-content: flex-end; margin-top: 4px;

@@ -31,7 +31,7 @@
 
 .diagram-toolbar-note {
   font-size: var(--fs-xs);
-  color: var(--color-fg-muted);
+  color: var(--color-text-mute);
 }
 
 .diagram-iframe-container {
@@ -51,7 +51,7 @@
   padding: 8px 12px;
   font-size: var(--fs-xs);
   color: var(--color-danger);
-  background: var(--color-danger-bg);
+  background: var(--color-danger-soft);
   border-bottom: 1px solid var(--color-danger);
 }
 
@@ -67,12 +67,12 @@
   border: 1px solid var(--color-border);
   cursor: pointer;
   font-size: var(--fs-xs);
-  color: var(--color-fg-muted);
+  color: var(--color-text-mute);
   transition: background var(--t-fast), color var(--t-fast);
 }
 
 .bc-mode-toggle:hover { background: var(--color-surface); }
-.bc-mode-toggle.active { background: var(--color-primary-bg); color: var(--color-primary); border-color: var(--color-primary); }
+.bc-mode-toggle.active { background: var(--color-primary-soft); color: var(--color-primary); border-color: var(--color-primary); }
 
 .bc-mode-toggle .mode-icon {
   display: inline-flex;
@@ -91,7 +91,7 @@
   padding: 1px 6px;
   border-radius: var(--radius-sm);
   font-size: var(--fs-xs);
-  color: var(--color-fg-muted);
+  color: var(--color-text-mute);
   margin-top: 4px;
 }
 

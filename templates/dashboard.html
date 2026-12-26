@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Dashboard</title>
+<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='Images/brand-eye-favicon.svg', v='v1.7.2') }}">
+<link rel="alternate icon" href="{{ url_for('static', filename='favicon.ico', v='v1.7.2') }}">
 <script src="{{ url_for('static', filename='js/theme_bootstrap.js', v='v1.7.2') }}"></script>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/parts/tokens.css', v='v1.7.2') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='vendor/gridstack.min.css') }}">
@@ -14,28 +16,33 @@
 
 <!-- ── Top Nav ── -->
 <nav class="db-nav">
-  <button class="btn-back-nav" id="btn-back" title="">←</button>
+  <button type="button" class="btn-back-nav" id="btn-back" title="" aria-label="返回">←</button>
   <div class="nav-brand">
-    <span class="nav-brand-icon">📊</span>
+    <span class="nav-brand-icon brand-eye" data-eye-surface="dark" aria-hidden="true">
+      <svg class="brand-eye-svg brand-eye-svg--compact" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+        <path class="eye-fill-primary" d="M 8.0 60.0 C 22.8 40.5, 42.2 31.8, 60.0 31.8 C 73.2 31.8, 86.0 36.2, 95.8 44.3 C 96.3 44.7, 95.9 45.2, 95.2 44.8 C 85.4 39.2, 72.8 35.9, 60.0 35.9 C 42.6 35.9, 25.0 43.8, 13.4 60.0 C 25.0 76.2, 42.6 84.1, 60.0 84.1 C 77.4 84.1, 95.0 76.2, 106.1 60.0 C 95.5 49.4, 79.6 44.9, 60.0 44.9 C 49.6 44.9, 44.6 51.6, 44.6 60.0 C 44.6 68.6, 51.1 75.4, 60.0 75.4 C 68.2 75.4, 74.6 69.2, 75.1 60.0 C 75.2 58.1, 74.9 56.2, 74.3 54.6 L 78.3 53.7 C 79.0 55.7, 79.3 57.8, 79.3 60.0 C 79.3 71.4, 70.8 79.4, 60.0 79.4 C 48.6 79.4, 40.5 70.9, 40.5 60.0 C 40.5 49.2, 47.4 40.9, 60.0 40.9 C 81.2 40.9, 98.2 46.0, 112.0 60.0 C 97.2 79.5, 77.8 88.2, 60.0 88.2 C 42.2 88.2, 22.8 79.5, 8.0 60.0 Z" />
+        <path class="eye-fill-accent" d="M 57.8 45.4 C 47.9 46.2, 42.8 52.6, 42.8 60.5 C 42.8 69.7, 50.2 75.7, 60.4 75.7 C 64.2 75.7, 67.6 74.6, 70.2 72.6 C 67.8 73.5, 64.6 73.8, 61.2 73.5 C 52.7 72.7, 46.9 67.4, 46.9 59.8 C 46.9 53.1, 51.0 47.5, 57.8 45.4 Z" />
+      </svg>
+    </span>
     <span id="nav-brand-label"></span>
   </div>
-  <div class="nav-title" id="db-name">Dashboard</div>
+  <h1 class="nav-title" id="db-name">Dashboard</h1>
   <div class="nav-meta" id="db-meta"></div>
   <div class="nav-actions">
     <div class="nav-refresh-group">
-      <select class="nav-refresh-sel" id="auto-refresh-sel">
+      <select class="nav-refresh-sel" id="auto-refresh-sel" aria-label="自动刷新间隔">
         <option value="0" id="opt-manual"></option>
         <option value="30" id="opt-30s"></option>
         <option value="60" id="opt-1m"></option>
         <option value="300" id="opt-5m"></option>
         <option value="600" id="opt-10m"></option>
       </select>
-      <button class="btn-nav attached-r" id="btn-refresh">
-        <span id="refresh-icon">↻</span> <span id="btn-refresh-label"></span>
+      <button type="button" class="btn-nav attached-r" id="btn-refresh">
+        <span id="refresh-icon" aria-hidden="true">↻</span> <span id="btn-refresh-label"></span>
       </button>
     </div>
     <span class="db-refresh-countdown" id="refresh-countdown" style="display:none;"></span>
-    <button class="btn-nav primary" id="btn-save-layout" disabled></button>
+    <button type="button" class="btn-nav primary" id="btn-save-layout" disabled></button>
   </div>
 </nav>
 
@@ -59,7 +66,9 @@
 
   <!-- Empty state -->
   <div class="db-empty" id="empty-state" style="display:none;">
-    <div class="db-empty-icon">📊</div>
+    <div class="db-empty-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M4 19V9M10 19V5M16 19v-7M22 19V3"/></svg>
+    </div>
     <div class="db-empty-title" id="empty-title"></div>
     <div class="db-empty-desc" id="empty-desc"></div>
   </div>
@@ -68,25 +77,21 @@
 
 <!-- ── Session-ID Modal ── -->
 <div class="modal-backdrop" id="sid-modal" style="display:none;">
-  <div class="modal-box">
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="sid-modal-title">
     <div class="modal-title" id="sid-modal-title"></div>
     <div class="modal-desc" id="sid-modal-desc"></div>
     <input class="modal-input" id="sid-input" type="text" placeholder="">
     <div class="modal-actions">
-      <button class="btn-modal" id="sid-cancel"></button>
-      <button class="btn-modal primary" id="sid-ok"></button>
+      <button type="button" class="btn-modal" id="sid-cancel"></button>
+      <button type="button" class="btn-modal primary" id="sid-ok"></button>
     </div>
   </div>
 </div>
 
 <!-- ── Toast ── -->
-<div class="db-toast" id="db-toast"></div>
+<div class="db-toast" id="db-toast" role="status" aria-live="polite"></div>
 
 <script src="{{ url_for('static', filename='vendor/gridstack-all.js') }}"></script>
 <script src="{{ url_for('static', filename='js/dashboard.js', v='v1.7.2') }}"></script>
-<!-- dashboard 页面为纯原生 JS，无 Vue island；vite 入口（仅注入 BAA.api）
-     在 dashboard 上无消费者，故不引用。chat 页面才有 Vue island。
-     <script type="module" src="{{ url_for('static', filename='dist/dashboard.js') }}"></script>
--->
 </body>
 </html>

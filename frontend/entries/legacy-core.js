@@ -1,6 +1,7 @@
 import { dom, esc } from "../core/dom.js";
 import { installLegacyBridge } from "../core/legacy-bridge.js";
 import { theme } from "../core/theme.js";
+import { brandEye } from "../core/brand-eye.js";
 import {
   overlay,
   closeOutside,
@@ -21,6 +22,7 @@ installLegacyBridge("chat");
 const baa = globalThis.BAA || {};
 baa.dom = dom;
 baa.theme = theme;
+baa.brandEye = brandEye;
 baa.overlay = overlay;
 baa.slash = slash;
 baa.skills = skills;

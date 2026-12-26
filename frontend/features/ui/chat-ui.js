@@ -3,6 +3,7 @@ import { bindBubbleImages } from "../../legacy/msg.js";
 import { renderMd } from "../../legacy/markdown.js";
 import { scrollBottom } from "../../core/dom.js";
 import { splitStableMarkdown } from "../markdown-stream.js";
+import { createCompactEyeVNode } from "../../core/brand-eye.js";
 
 // Progressive Vue island for the chat message list.
 // It renders the outer message shell and now owns basic text-stream state.
@@ -42,11 +43,7 @@ export function mountChatUi() {
     : null;
 
   function _assistantAvatar() {
-    return h("img", {
-      class: "assistant-avatar-img",
-      src: "/static/Images/icon.png",
-      alt: "AI",
-    });
+    return createCompactEyeVNode(h);
   }
 
   function _messageNode(msg) {
@@ -61,6 +58,7 @@ export function mountChatUi() {
 
     const classes = ["msg", msg.role];
     if (msg.variant) classes.push(`msg-${msg.variant}`);
+    if (msg.thinking) classes.push("is-thinking");
 
     return h("div", {
       key: msg.id,
@@ -369,12 +367,283 @@ export function mountChatUi() {
   function _renderValidationBadge(item) {
     const v = item.validation;
     if (!v || !v.status) return null;
-    const badge = h("span", {
+    return h("span", {
       class: _validationBadgeClass(v.status),
       title: v.message || "",
     }, _validationBadgeText(v));
-    const sep = h("span", { class: "tool-step-sep", "aria-hidden": "true" }, "丨");
-    return [sep, badge];
+  }
+
+  function _formatSql(sql) {
+    const raw = String(sql || "").trim();
+    if (!raw) return "";
+    if (raw.includes("\n") && raw.split("\n").length >= 3) return raw;
+    // Safely break before top-level SQL keywords outside single/double quotes
+    const parts = [];
+    let i = 0;
+    let quote = "";
+    let depth = 0;
+    const kwRe = /^(WITH|SELECT|FROM|WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|LIMIT|OFFSET|UNION\s+ALL|UNION|LEFT\s+(?:OUTER\s+)?JOIN|RIGHT\s+(?:OUTER\s+)?JOIN|INNER\s+JOIN|FULL\s+(?:OUTER\s+)?JOIN|CROSS\s+JOIN|JOIN)\b/i;
+    let buf = "";
+    while (i < raw.length) {
+      const ch = raw[i];
+      if (quote) {
+        buf += ch;
+        if (ch === quote && raw[i - 1] !== "\\") quote = "";
+        i += 1;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === "`") {
+        quote = ch;
+        buf += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === "(") { depth += 1; buf += ch; i += 1; continue; }
+      if (ch === ")") { depth = Math.max(0, depth - 1); buf += ch; i += 1; continue; }
+      if (depth === 0) {
+        const rest = raw.slice(i);
+        const match = rest.match(kwRe);
+        const prev = i === 0 ? " " : raw[i - 1];
+        if (match && /\s/.test(prev) && buf.trim()) {
+          parts.push(buf.trim());
+          buf = match[0];
+          i += match[0].length;
+          continue;
+        }
+      }
+      buf += ch;
+      i += 1;
+    }
+    if (buf.trim()) parts.push(buf.trim());
+    return parts.join("\n");
+  }
+
+  function _parseToolDetail(item) {
+    const raw = String(item.detail || "").trim();
+    const normalizedSummary = String(item.summary || "").replace(/\s+/g, " ").trim();
+    const res = { toolName: item.tool || "", sql: "", extraParams: null, plainText: "" };
+    if (!raw) return res;
+
+    // Extract tool name if listed as "工具: query_data" / "Tool: query_data"
+    const toolMatch = raw.match(/(?:^|\n)\s*(?:工具|Tool)\s*[:：]\s*([^\n]+)/i);
+    if (toolMatch) res.toolName = toolMatch[1].trim();
+
+    // Locate JSON parameter block after "完整参数：" / "Arguments:" / "Parameters:"
+    const paramMarker = raw.match(/(?:完整参数|参数|Arguments|Parameters)\s*[:：]\s*([\s\S]*)$/i);
+    if (paramMarker) {
+      const jsonCandidate = paramMarker[1].trim();
+      let parsed = null;
+      if (jsonCandidate.startsWith("{") || jsonCandidate.startsWith("[")) {
+        try { parsed = JSON.parse(jsonCandidate); } catch (_) { parsed = null; }
+      }
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const remaining = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (k === "sql" && typeof v === "string" && v.trim()) {
+            res.sql = v.trim();
+            continue;
+          }
+          if (
+            k === "purpose" &&
+            typeof v === "string" &&
+            v.trim() &&
+            normalizedSummary.includes(v.trim())
+          ) {
+            continue;
+          }
+          remaining[k] = v;
+        }
+        if (Object.keys(remaining).length) res.extraParams = remaining;
+        return res;
+      }
+      // Unparsed parameter block — keep only the marker tail if it differs from summary
+      if (jsonCandidate) {
+        res.extraParams = jsonCandidate;
+        return res;
+      }
+    }
+
+    // Fallback plain description (strip redundant leading line matching summary)
+    const stripped = raw.replace(/^(?:.*\n+)?(?:工具|Tool)\s*[:：].*$/im, "").trim();
+    const candidate = stripped || raw;
+    if (candidate.replace(/\s+/g, " ").trim() !== normalizedSummary) {
+      res.plainText = candidate;
+    }
+    return res;
+  }
+
+  function _parseFixedWidthTable(text) {
+    const raw = String(text || "").trim();
+    if (!raw) return null;
+    const allLines = raw.split(/\r?\n/).map(l => l.trimEnd()).filter(l => l.trim().length > 0);
+    if (allLines.length < 2) return null;
+
+    // 1. Markdown pipe table
+    const pipeLines = allLines.filter(l => l.includes("|"));
+    if (pipeLines.length >= 2 && pipeLines.length >= allLines.length - 2) {
+      const splitPipe = line =>
+        line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => c.trim());
+      const rows = pipeLines
+        .filter(l => !/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/.test(l))
+        .map(splitPipe);
+      if (rows.length >= 2) {
+        const colCount = rows[0].length;
+        if (colCount >= 2 && colCount <= 16 && rows.slice(1).every(r => r.length === colCount)) {
+          const headers = rows[0];
+          const body = rows.slice(1);
+          const numFlags = headers.map((_, ci) =>
+            body.every(r => r[ci] === "" || /^-?\d[\d,]*(?:\.\d+)?%?$/.test(r[ci])),
+          );
+          return { headers, rows: body, numFlags, notesBefore: [], notesAfter: [] };
+        }
+      }
+    }
+
+    // 2. Pandas to_string() whitespace-aligned table
+    const headerIdx = allLines.findIndex(line => {
+      const tokens = line.trim().split(/\s+/);
+      return tokens.length >= 2 && tokens.length <= 16;
+    });
+    if (headerIdx === -1 || headerIdx >= allLines.length - 1) return null;
+    const headers = allLines[headerIdx].trim().split(/\s+/);
+    const colCount = headers.length;
+    const matchedRows = [];
+    const notesAfter = [];
+    let ended = false;
+    for (let i = headerIdx + 1; i < allLines.length; i += 1) {
+      const tokens = allLines[i].trim().split(/\s+/);
+      if (!ended && tokens.length === colCount) {
+        matchedRows.push(tokens);
+      } else {
+        ended = true;
+        notesAfter.push(allLines[i].trim());
+      }
+    }
+    const totalDataCandidates = allLines.length - headerIdx - 1;
+    if (!matchedRows.length || matchedRows.length / totalDataCandidates < 0.8) {
+      return null;
+    }
+    const numFlags = headers.map((_, ci) =>
+      matchedRows.every(r => r[ci] === "" || /^-?\d[\d,]*(?:\.\d+)?%?$/.test(r[ci])),
+    );
+    return {
+      headers,
+      rows: matchedRows,
+      numFlags,
+      notesBefore: allLines.slice(0, headerIdx).map(s => s.trim()),
+      notesAfter,
+    };
+  }
+
+  function _copyButton(textToCopy, isEn) {
+    const idleLabel = isEn ? "Copy" : "复制";
+    const doneLabel = isEn ? "Copied" : "已复制";
+    return h("button", {
+      type: "button",
+      class: "tool-copy-btn",
+      onClick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const btn = e.currentTarget;
+        const applyFeedback = () => {
+          btn.textContent = doneLabel;
+          btn.classList.add("is-copied");
+          setTimeout(() => {
+            btn.textContent = idleLabel;
+            btn.classList.remove("is-copied");
+          }, 1400);
+        };
+        if (navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(textToCopy).then(applyFeedback).catch(() => {});
+        }
+      },
+    }, idleLabel);
+  }
+
+  function _renderToolDetailContent(item) {
+    const isEn = window.getLang?.() === "en";
+    const parsed = _parseToolDetail(item);
+    const sections = [];
+
+    if (parsed.sql) {
+      sections.push(h("div", { class: "tool-code-block" }, [
+        h("div", { class: "tool-code-head" }, [
+          h("span", { class: "tool-code-lang" }, "SQL"),
+          parsed.toolName ? h("span", { class: "tool-code-tool" }, parsed.toolName) : null,
+          _copyButton(parsed.sql, isEn),
+        ]),
+        h("pre", { class: "tool-code-pre" }, [h("code", null, _formatSql(parsed.sql))]),
+      ]));
+    }
+
+    if (parsed.extraParams) {
+      const paramText = typeof parsed.extraParams === "string"
+        ? parsed.extraParams
+        : JSON.stringify(parsed.extraParams, null, 2);
+      sections.push(h("div", { class: "tool-code-block tool-code-block--params" }, [
+        h("div", { class: "tool-code-head" }, [
+          h("span", { class: "tool-code-lang tool-code-lang--muted" }, isEn ? "Params" : "参数"),
+          !parsed.sql && parsed.toolName ? h("span", { class: "tool-code-tool" }, parsed.toolName) : null,
+          _copyButton(paramText, isEn),
+        ]),
+        h("pre", { class: "tool-code-pre" }, [h("code", null, paramText)]),
+      ]));
+    }
+
+    if (parsed.plainText) {
+      sections.push(h("div", { class: "tool-step-description" }, parsed.plainText));
+    }
+
+    if (item.result || item.auditMeta) {
+      const metaPills = String(item.auditMeta || "")
+        .split("·")
+        .map(s => s.trim())
+        .filter(Boolean)
+        .map(label => h("span", { class: "tool-meta-pill" }, label));
+
+      const resultNodes = [
+        h("div", { class: "tool-result-head" }, [
+          h("span", { class: "tool-result-title" }, parsed.sql ? (isEn ? "Result" : "查询结果") : (isEn ? "Output" : "执行输出")),
+          metaPills.length ? h("div", { class: "tool-meta-pills" }, metaPills) : null,
+        ]),
+      ];
+
+      if (item.result) {
+        const tbl = _parseFixedWidthTable(item.result);
+        if (tbl) {
+          if (tbl.notesBefore.length) {
+            resultNodes.push(h("div", { class: "tool-result-note" }, tbl.notesBefore.join("\n")));
+          }
+          resultNodes.push(
+            h("div", { class: "tool-result-table-wrap" }, [
+              h("table", { class: "tool-result-table" }, [
+                h("thead", null, [
+                  h("tr", null, tbl.headers.map((col, ci) =>
+                    h("th", { class: tbl.numFlags[ci] ? "is-num" : null }, col),
+                  )),
+                ]),
+                h("tbody", null, tbl.rows.map(row =>
+                  h("tr", null, row.map((cell, ci) =>
+                    h("td", { class: tbl.numFlags[ci] ? "is-num" : null }, cell),
+                  )),
+                )),
+              ]),
+            ]),
+          );
+          if (tbl.notesAfter.length) {
+            resultNodes.push(h("div", { class: "tool-result-note" }, tbl.notesAfter.join("\n")));
+          }
+        } else {
+          resultNodes.push(h("pre", { class: "tool-result-pre" }, item.result));
+        }
+      }
+      sections.push(h("div", { class: "tool-result-section" }, resultNodes));
+    }
+
+    if (!sections.length && item.detail) {
+      sections.push(h("div", { class: "tool-step-description" }, item.detail));
+    }
+    return sections;
   }
 
   function _renderToolStep(item) {
@@ -424,21 +693,7 @@ export function mountChatUi() {
       ]);
     }
 
-    const normalizedSummary = String(item.summary || "").replace(/\s+/g, " ").trim();
-    const normalizedDetail = String(item.detail || "").replace(/\s+/g, " ").trim();
-    const detailParts = [];
-    if (item.detail && normalizedDetail !== normalizedSummary) {
-      detailParts.push(h("div", { class: "tool-step-description" }, item.detail));
-    }
-    if (item.auditMeta) {
-      detailParts.push(h("div", { class: "tool-step-meta" }, item.auditMeta));
-    }
-    if (item.result) {
-      detailParts.push(h("div", { class: "tool-step-result" }, item.result));
-    }
-    if (!detailParts.length && item.detail) {
-      detailParts.push(h("div", { class: "tool-step-description" }, item.detail));
-    }
+    const detailParts = _renderToolDetailContent(item);
 
     return h("details", {
       ...attrs,
@@ -472,6 +727,9 @@ export function mountChatUi() {
       h("span", { class: "knowledge-ref-type" }, ref.type || (_refEn ? "source" : "来源")),
       h("span", { class: "knowledge-ref-title" }, ref.title || ref.source || (_refEn ? "unnamed source" : "未命名来源")),
     ];
+    if (ref.source && ref.source !== ref.title) {
+      headChildren.push(h("span", { class: "knowledge-ref-source-chip" }, ref.source));
+    }
     if (ref.score !== "" && ref.score !== null && ref.score !== undefined) {
       headChildren.push(h("span", { class: "knowledge-ref-score" }, `score ${ref.score}`));
     }
@@ -481,7 +739,6 @@ export function mountChatUi() {
     const children = [
       h("div", { class: "knowledge-ref-head" }, headChildren),
     ];
-    if (ref.source) children.push(h("div", { class: "knowledge-ref-source" }, ref.source));
     if (ref.snippet) children.push(h("div", { class: "knowledge-ref-snippet" }, ref.snippet));
     return h("div", { class: "knowledge-ref-item" }, children);
   }
@@ -968,6 +1225,48 @@ export function mountChatUi() {
     return null;
   }
 
+  function _findStepForEvent(msg, toolNames, ev, opts = {}) {
+    if (!msg || !Array.isArray(msg.tools)) return null;
+    const callId = ev && ev.call_id ? String(ev.call_id) : "";
+    if (callId) {
+      const exact = msg.tools.find(item => item.kind === "step" && item.callId === callId);
+      if (exact) return exact;
+    }
+    const names = Array.isArray(toolNames)
+      ? toolNames.filter(Boolean)
+      : (toolNames ? [toolNames] : []);
+    const matchesTool = item => !names.length || names.includes(item.tool);
+    if (opts.preferUnaudited) {
+      const firstUnaudited = msg.tools.find(item =>
+        item.kind === "step" && !item.audited && matchesTool(item)
+      );
+      if (firstUnaudited) return firstUnaudited;
+    }
+    if (opts.preferUnfinished) {
+      const firstUnfinished = msg.tools.find(item =>
+        item.kind === "step" && !item.finished && !item.markedFinished && matchesTool(item)
+      );
+      if (firstUnfinished) return firstUnfinished;
+    }
+    if (opts.preferWithoutPanel) {
+      const firstWithoutPanel = msg.tools.find(item =>
+        item.kind === "step" &&
+        matchesTool(item) &&
+        !msg.tools.some(p =>
+          p.kind === "refs" &&
+          p.panelClass === opts.preferWithoutPanel &&
+          p.forStep === item.id
+        )
+      );
+      if (firstWithoutPanel) return firstWithoutPanel;
+    }
+    for (const name of names) {
+      const found = _latestStep(msg, name);
+      if (found) return found;
+    }
+    return null;
+  }
+
   function _upsertPanel(msg, step, panel) {
     if (!msg || !step) return false;
     msg.tools = msg.tools || [];
@@ -1082,6 +1381,16 @@ export function mountChatUi() {
       bubble.innerHTML = renderMd(msg.text);
       _bindImages(bubble);
     }
+    return true;
+  }
+
+  function setMessageThinking(target, thinking) {
+    const msg = _stateFor(target);
+    if (!msg || msg.kind !== "message") return false;
+    const next = Boolean(thinking);
+    if (Boolean(msg.thinking) === next) return true;
+    msg.thinking = next;
+    _render();
     return true;
   }
 
@@ -1436,6 +1745,8 @@ export function mountChatUi() {
       id: `tool-${++toolSeq}`,
       kind: "step",
       tool,
+      callId: ev.call_id ? String(ev.call_id) : "",
+      audited: false,
       compaction: tool === "compaction",
       summary: _toolSummary(ev),
       detail: _toolDetail(ev),
@@ -1457,7 +1768,8 @@ export function mountChatUi() {
     const msg = _stateFor(target);
     if (!msg || !Array.isArray(msg.tools)) return false;
     const tool = ev.tool || "";
-    const step = (tool ? _latestStep(msg, tool) : null)
+    const step = (ev.call_id ? _findStepForEvent(msg, tool, ev, { preferUnfinished: true }) : null)
+      || (tool ? _latestStep(msg, tool) : null)
       || msg.tools.findLast?.(item => item.kind === "step" && !item.finished)
       || [...msg.tools].reverse().find(item => item.kind === "step" && !item.finished);
     if (!step) return false;
@@ -1475,17 +1787,16 @@ export function mountChatUi() {
     return true;
   }
 
-  function endTool(target) {
+  function endTool(target, ev) {
     const msg = _stateFor(target);
     if (!msg || !Array.isArray(msg.tools)) return false;
-    const tool = arguments.length > 1 && arguments[1] ? arguments[1].tool : "";
-    const step = msg.tools.find(item =>
-      item.kind === "step" &&
-      !item.finished &&
-      !item.markedFinished &&
-      (!tool || item.tool === tool)
-    ) || msg.tools.find(item => item.kind === "step" && !item.finished && !item.markedFinished);
+    const tool = ev && ev.tool ? ev.tool : "";
+    const callId = ev && ev.call_id ? String(ev.call_id) : "";
+    const step = (callId ? msg.tools.find(item => item.kind === "step" && item.callId === callId) : null)
+      || _findStepForEvent(msg, tool, ev, { preferUnfinished: true })
+      || msg.tools.find(item => item.kind === "step" && !item.finished && !item.markedFinished);
     if (!step) return true;
+    if (step.finished || step.markedFinished) return true;
     step.markedFinished = true;
     if (_finishToolItem(msg, step)) _renderToolsFor(msg);
     return true;
@@ -1576,7 +1887,7 @@ export function mountChatUi() {
 
   function setKnowledgeRefs(target, ev) {
     const msg = _stateFor(target);
-    const step = _latestStep(msg, "query_knowledge");
+    const step = _findStepForEvent(msg, "query_knowledge", ev, { preferWithoutPanel: "knowledge-refs" });
     if (!step) return false;
     const refs = Array.isArray(ev.refs) ? ev.refs : [];
     return _upsertPanel(msg, step, {
@@ -1597,10 +1908,12 @@ export function mountChatUi() {
     const msg = _stateFor(target);
     const refs = Array.isArray(ev.refs) ? ev.refs : [];
     if (!refs.length) return true;
-    const step = _latestStep(msg, "query_data")
-      || _latestStep(msg, "create_analysis_table")
-      || _latestStep(msg, "run_analysis")
-      || _latestStep(msg, "generate_chart");
+    const step = _findStepForEvent(
+      msg,
+      ev.tool ? [ev.tool] : ["query_data", "create_analysis_table", "run_analysis", "generate_chart"],
+      ev,
+      { preferWithoutPanel: "data-refs" },
+    );
     if (!step) return false;
     return _upsertPanel(msg, step, {
       id: `panel-${++toolSeq}`,
@@ -1616,8 +1929,9 @@ export function mountChatUi() {
     const msg = _stateFor(target);
     const tool = ev.tool || "";
     if (!tool) return false;
-    const step = _latestStep(msg, tool);
+    const step = _findStepForEvent(msg, tool, ev, { preferUnaudited: true });
     if (!step) return false;
+    step.audited = true;
     if (!step.finished) {
       step.markedFinished = true;
       _finishToolItem(msg, step);
@@ -1734,6 +2048,7 @@ export function mountChatUi() {
     setTurnQueueState,
     renderComposerQueue,
     setMessageText,
+    setMessageThinking,
     removeMessages,
     appendTextDelta,
     setMarkdown,

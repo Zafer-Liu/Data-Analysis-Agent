@@ -79,7 +79,7 @@ function focusDialog(overlay) {
   const dialog = prepareDialog(overlay);
   if (!dialog) return;
 
-  const target = dialog.querySelector("[autofocus]") || visibleFocusable(dialog)[0] || dialog;
+  const target = dialog.querySelector("[autofocus]") || dialog;
   requestAnimationFrame(() => target.focus({ preventScroll: true }));
 }
 

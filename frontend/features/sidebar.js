@@ -71,8 +71,9 @@ function initPanelKeyClose() {
   if (globalThis.__baaPanelKeyCloseRegistered) return;
   globalThis.__baaPanelKeyCloseRegistered = true;
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && _activePanel) {
-      _closePanel(_activePanel);
+    if (event.key === "Escape") {
+      if (_activePanel) _closePanel(_activePanel);
+      else closeMobileSidebar();
     }
   });
 }
@@ -126,15 +127,46 @@ function closeSidebarDrawer() {
 }
 
 // ── Focus mode ────────────────────────────────────────────────────
+function _syncFocusButton(button, enabled) {
+  if (!button) return;
+  button.classList.toggle("active", enabled);
+  const label = button.querySelector(".hdr-btn-label");
+  const txt = enabled
+    ? text("sidebar.focus.exit", "退出专注")
+    : text("sidebar.focus.enter", "专注对话");
+  if (label) label.textContent = txt;
+  else button.textContent = txt;
+  button.title = enabled
+    ? text("sidebar.focus.restore_title", "恢复完整界面")
+    : text("sidebar.focus.enter_title", "隐藏左侧面板，专注对话");
+}
 
 function toggleFocusMode() {
   const enabled = !document.body.classList.contains("focus-mode");
   document.body.classList.toggle("focus-mode", enabled);
-  const button = $("btn-focus-mode");
-  if (!button) return;
-  button.classList.toggle("active", enabled);
-  button.textContent = enabled ? text("sidebar.focus.exit", "↩ 退出专注") : text("sidebar.focus.enter", "⛶ 专注对话");
-  button.title = enabled ? text("sidebar.focus.restore_title", "恢复完整界面") : text("sidebar.focus.enter_title", "隐藏左侧面板，专注对话");
+  _syncFocusButton($("btn-focus-mode"), enabled);
+}
+
+// ── Mobile sidebar drawer ─────────────────────────────────────────
+function _syncMobileBackdrop(open) {
+  const backdrop = $("mobile-sidebar-backdrop");
+  if (backdrop) backdrop.classList.toggle("open", open);
+  const toggle = $("mobile-sidebar-toggle");
+  if (toggle) toggle.setAttribute("aria-expanded", String(open));
+}
+
+function closeMobileSidebar() {
+  const sidebarEl = $("app-sidebar");
+  if (!sidebarEl) return;
+  sidebarEl.classList.remove("mobile-open");
+  _syncMobileBackdrop(false);
+}
+
+function toggleMobileSidebar() {
+  const sidebarEl = $("app-sidebar");
+  if (!sidebarEl) return;
+  const open = sidebarEl.classList.toggle("mobile-open");
+  _syncMobileBackdrop(open);
 }
 
 document.addEventListener("langchange", () => {
@@ -144,9 +176,7 @@ document.addEventListener("langchange", () => {
   }
   const focusButton = $("btn-focus-mode");
   if (focusButton) {
-    const enabled = document.body.classList.contains("focus-mode");
-    focusButton.textContent = enabled ? text("sidebar.focus.exit", "↩ 退出专注") : text("sidebar.focus.enter", "⛶ 专注对话");
-    focusButton.title = enabled ? text("sidebar.focus.restore_title", "恢复完整界面") : text("sidebar.focus.enter_title", "隐藏左侧面板，专注对话");
+    _syncFocusButton(focusButton, document.body.classList.contains("focus-mode"));
   }
 });
 // ── Add-source dropdown ───────────────────────────────────────────
@@ -200,6 +230,7 @@ function initAddSourceDropdown() {
 
 export const sidebar = Object.freeze({
   closeAddSrcDropdown,
+  closeMobileSidebar,
   closePanel,
   closeSidebarDrawer,
   closeKbInlineForm,
@@ -213,4 +244,5 @@ export const sidebar = Object.freeze({
   setSidebarNav,
   toggleAddSrc,
   toggleFocusMode,
+  toggleMobileSidebar,
 });

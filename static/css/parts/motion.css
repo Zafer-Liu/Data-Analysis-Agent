@@ -1,0 +1,541 @@
+/* ════════════════════════════════════════════════════════════════
+   Motion & Micro-interaction Engine — Dual-Tone Academic Craft
+   GPU-composited properties (transform, opacity, clip-path, background-position).
+   Always respects prefers-reduced-motion via gentle opacity/color fallback.
+   ──────────────────────────────────────────────────────────────── */
+
+/* ── Keyframes ────────────────────────────────────────────────── */
+@keyframes ui-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ui-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes ui-pop-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ui-pop-down {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ui-logo-halo {
+  0%, 100% {
+    opacity: 0.34;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.56;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes ui-shimmer-sweep {
+  0% {
+    background-position: 135% 0;
+  }
+  100% {
+    background-position: -135% 0;
+  }
+}
+
+@keyframes ui-pulse-ring {
+  0%, 100% {
+    transform: translateY(-50%) scale(1);
+    box-shadow: 0 0 0 3px var(--color-bg), 0 0 0 3px color-mix(in srgb, var(--trace-accent, var(--color-primary)) 40%, transparent);
+  }
+  50% {
+    transform: translateY(-50%) scale(1.16);
+    box-shadow: 0 0 0 3px var(--color-bg), 0 0 0 6px transparent;
+  }
+}
+
+@keyframes ui-theme-swap {
+  0% {
+    opacity: 0.35;
+    transform: rotate(-36deg) scale(0.8);
+  }
+  100% {
+    opacity: 1;
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+@keyframes ui-nav-indicator {
+  from {
+    opacity: 0;
+    transform: scaleY(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@keyframes ui-panel-fade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ui-card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ui-toast-spring {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* ── 1. First-boot staggered entrance (only during .page-boot) ─── */
+html.page-boot .sb-brand {
+  animation: ui-rise-in 420ms var(--ease-panel) both;
+}
+html.page-boot .sb-status {
+  animation: ui-rise-in 420ms var(--ease-panel) 45ms both;
+}
+html.page-boot .sb-nav-item {
+  animation: ui-rise-in 380ms var(--ease-panel) backwards;
+}
+html.page-boot .sb-nav-item:nth-child(1) { animation-delay: 60ms; }
+html.page-boot .sb-nav-item:nth-child(2) { animation-delay: 90ms; }
+html.page-boot .sb-nav-item:nth-child(3) { animation-delay: 120ms; }
+html.page-boot .sb-nav-item:nth-child(4) { animation-delay: 150ms; }
+html.page-boot .sb-nav-item:nth-child(5) { animation-delay: 180ms; }
+html.page-boot .sb-nav-item:nth-child(6) { animation-delay: 210ms; }
+html.page-boot .sb-nav-item:nth-child(7) { animation-delay: 240ms; }
+html.page-boot .sb-footer {
+  animation: ui-rise-in 420ms var(--ease-panel) 180ms both;
+}
+
+html.page-boot .welcome-logo-stage {
+  animation: ui-scale-in 520ms var(--ease-panel) 40ms both;
+}
+html.page-boot .welcome h1 {
+  animation: ui-rise-in 460ms var(--ease-panel) 100ms both;
+}
+html.page-boot .welcome > p {
+  animation: ui-rise-in 440ms var(--ease-panel) 150ms both;
+}
+html.page-boot .welcome-prompt-group h2 {
+  animation: ui-rise-in 380ms var(--ease-panel) 200ms both;
+}
+html.page-boot .welcome .hint-chip {
+  animation: ui-rise-in 420ms var(--ease-panel) backwards;
+}
+html.page-boot .welcome-prompt-group:first-child .hint-chip:nth-child(1) { animation-delay: 210ms; }
+html.page-boot .welcome-prompt-group:first-child .hint-chip:nth-child(2) { animation-delay: 245ms; }
+html.page-boot .welcome-prompt-group:first-child .hint-chip:nth-child(3) { animation-delay: 280ms; }
+html.page-boot .welcome-prompt-group:first-child .hint-chip:nth-child(4) { animation-delay: 315ms; }
+html.page-boot .welcome-prompt-group:last-child .hint-chip:nth-child(1) { animation-delay: 260ms; }
+html.page-boot .welcome-prompt-group:last-child .hint-chip:nth-child(2) { animation-delay: 295ms; }
+html.page-boot .welcome-prompt-group:last-child .hint-chip:nth-child(3) { animation-delay: 330ms; }
+html.page-boot .welcome-prompt-group:last-child .hint-chip:nth-child(4) { animation-delay: 365ms; }
+html.page-boot .welcome-prompt-group:last-child .hint-chip:nth-child(5) { animation-delay: 400ms; }
+
+html.page-boot .composer-shell {
+  animation: ui-rise-in 480ms var(--ease-panel) 160ms both;
+}
+
+/* ── 2. Welcome pure line-art Eye stage & hint ────────────────── */
+@keyframes ui-eye-svg-think {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.welcome-logo-stage {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 120px;
+  height: 120px;
+  margin: 0 0 6px;
+}
+.welcome-brand-eye {
+  width: 120px;
+  height: 120px;
+}
+
+/* ── 3. Sidebar nav indicator & icon micro-interactions ────────── */
+.sb-nav-item {
+  transition: background-color var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+.sb-nav-item::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--color-sidebar-accent);
+  opacity: 0;
+  transform: scaleY(0.35);
+  transform-origin: center;
+  transition: opacity var(--t-fast), transform var(--dur-base) var(--ease-spring);
+}
+.sb-nav-item.active::before {
+  opacity: 1;
+  transform: scaleY(1);
+  animation: ui-nav-indicator 260ms var(--ease-spring);
+}
+.sb-nav-item .sb-nav-icon {
+  transition: color var(--t-fast), transform var(--t-fast);
+}
+.sb-nav-item:hover .sb-nav-icon {
+  transform: scale(1.07);
+}
+.sb-nav-item:active {
+  transform: scale(0.985);
+}
+
+/* Theme toggle swap animation */
+#theme-toggle svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  display: block;
+}
+#theme-toggle.is-switching svg {
+  animation: ui-theme-swap 340ms var(--ease-spring);
+}
+
+/* ── 4. Welcome prompt cards: subtle edge glow + gliding arrow ── */
+.welcome .hint-chip {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding-right: 36px;
+  transition:
+    border-color var(--t-base),
+    background-color var(--t-base),
+    box-shadow var(--t-base),
+    transform var(--dur-base) var(--ease-out),
+    color var(--t-fast);
+}
+.welcome .hint-chip::after {
+  content: "→";
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-primary);
+  opacity: 0;
+  transform: translate(-6px, -50%);
+  transition: opacity var(--t-fast), transform var(--dur-base) var(--ease-out);
+  pointer-events: none;
+}
+.welcome .hint-chip:hover::after,
+.welcome .hint-chip:focus-visible::after {
+  opacity: 0.9;
+  transform: translate(0, -50%);
+}
+.welcome .hint-chip:active {
+  transform: translateY(0) scale(0.985);
+}
+
+/* ── 5. Tactile button feedback across workspace ───────────────── */
+.hdr-btn,
+.sb-btn,
+.btn-sm,
+.sb-iconbtn,
+.composer-tool,
+.composer-model,
+.composer-expand-btn,
+.composer-permission,
+.app-settings-nav-item,
+.kb-tab,
+.modal-close-btn {
+  transition:
+    background-color var(--t-fast),
+    border-color var(--t-fast),
+    color var(--t-fast),
+    box-shadow var(--t-fast),
+    transform var(--dur-fast) var(--ease-spring);
+}
+.hdr-btn:active,
+.sb-btn:active,
+.btn-sm:active,
+.sb-iconbtn:active,
+.composer-tool:active,
+.composer-model:active,
+.composer-expand-btn:active,
+.send-btn:active:not(:disabled),
+.modal-close-btn:active {
+  transform: scale(0.97);
+}
+
+/* Send / Stop button morph transition */
+.send-btn {
+  transition:
+    background-color var(--t-fast),
+    box-shadow var(--t-base),
+    transform var(--dur-fast) var(--ease-spring),
+    border-radius var(--t-base);
+}
+.send-btn svg {
+  transition: transform var(--t-fast);
+}
+.send-btn:hover:not(:disabled):not(.stopping) svg {
+  transform: translateY(-1.5px);
+}
+
+/* ── 6. Streaming tool steps & reasoning shimmer sweep ─────────── */
+.tool-step.running,
+.reasoning-trace.is-streaming {
+  position: relative;
+  overflow: visible;
+}
+.tool-step.running::after,
+.reasoning-trace.is-streaming::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    transparent 32%,
+    color-mix(in srgb, var(--color-primary) 9%, transparent) 50%,
+    transparent 68%,
+    transparent 100%
+  );
+  background-size: 260% 100%;
+  background-repeat: no-repeat;
+  animation: ui-shimmer-sweep 1.85s ease-in-out infinite;
+  pointer-events: none;
+}
+[data-theme="dark"] .tool-step.running::after,
+[data-theme="dark"] .reasoning-trace.is-streaming::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    transparent 32%,
+    rgba(122, 163, 245, 0.14) 50%,
+    transparent 68%,
+    transparent 100%
+  );
+  background-size: 260% 100%;
+  background-repeat: no-repeat;
+}
+.tool-step.running::before {
+  animation: ui-pulse-ring 1.35s ease-out infinite;
+}
+
+/* Smooth chart frame entrance */
+.chart-frame {
+  animation: ui-card-enter 380ms var(--ease-panel) both;
+}
+
+/* ── 7. Overlays, modals, popups & dropdowns ───────────────────── */
+.overlay {
+  transition:
+    opacity 220ms var(--ease-out),
+    backdrop-filter 220ms var(--ease-out),
+    visibility 0s linear 220ms;
+}
+.overlay.open {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition:
+    opacity 240ms var(--ease-out),
+    backdrop-filter 240ms var(--ease-out),
+    visibility 0s linear 0s;
+}
+.overlay .modal {
+  transform: translateY(14px) scale(0.97);
+  opacity: 0;
+  transition:
+    transform 260ms var(--ease-panel),
+    opacity 200ms var(--ease-out);
+}
+.overlay.open .modal {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+}
+.modal:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Settings section content fade on tab switch */
+.app-settings-panel,
+.app-settings-body {
+  animation: ui-panel-fade 220ms var(--ease-out);
+}
+
+/* Popups & menus */
+.model-picker.open,
+.slash-popup.open {
+  animation: ui-pop-up 180ms var(--ease-panel);
+  transform-origin: bottom left;
+}
+.sb-account-menu:not([hidden]),
+.sb-panel-filter-pop:not([hidden]),
+.kb-category-menu {
+  animation: ui-pop-down 170ms var(--ease-panel);
+  transform-origin: top center;
+}
+.sb-account-menu:not([hidden]) {
+  transform-origin: bottom center;
+}
+
+/* Global toast damped spring entrance */
+.global-toast {
+  animation: ui-toast-spring 280ms var(--ease-spring) both;
+}
+
+/* Skill list subtle stagger when panel opens */
+.sb-panel:not(.collapsed) .skill-picker-item {
+  animation: ui-card-enter 240ms var(--ease-panel) backwards;
+}
+.sb-panel:not(.collapsed) .skill-picker-item:nth-child(1) { animation-delay: 20ms; }
+.sb-panel:not(.collapsed) .skill-picker-item:nth-child(2) { animation-delay: 45ms; }
+.sb-panel:not(.collapsed) .skill-picker-item:nth-child(3) { animation-delay: 70ms; }
+.sb-panel:not(.collapsed) .skill-picker-item:nth-child(4) { animation-delay: 95ms; }
+.sb-panel:not(.collapsed) .skill-picker-item:nth-child(5) { animation-delay: 120ms; }
+.sb-panel:not(.collapsed) .skill-picker-item:nth-child(6) { animation-delay: 145ms; }
+.sb-panel:not(.collapsed) .skill-picker-item:nth-child(n+7) { animation-delay: 165ms; }
+
+/* Mobile sidebar backdrop */
+.mobile-sidebar-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  background: rgba(9, 13, 24, 0.56);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--dur-base) var(--ease-out), visibility 0s linear var(--dur-base);
+}
+.mobile-sidebar-backdrop.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity var(--dur-base) var(--ease-out), visibility 0s linear 0s;
+}
+
+/* Modal top-right close button */
+.modal-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.modal-head-row .modal-title {
+  margin-bottom: 0;
+}
+.modal-close-btn {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-mute);
+  cursor: pointer;
+}
+.modal-close-btn:hover {
+  background: var(--color-surface-3);
+  border-color: var(--color-border);
+  color: var(--color-text);
+}
+.modal-close-btn svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Reduced motion: disable continuous loops & spatial shimmer */
+@media (prefers-reduced-motion: reduce) {
+  .brand-eye.is-thinking .brand-eye-svg {
+    animation: ui-eye-svg-think 1.8s ease-in-out infinite !important;
+  }
+  .tool-step.running::after,
+  .reasoning-trace.is-streaming::after,
+  .tool-step.running::before,
+  .sidebar:not(.has-source) .sb-dropdown > .sb-btn-primary,
+  .reconnect-badge {
+    animation: none !important;
+  }
+  .tool-step.running::after,
+  .reasoning-trace.is-streaming::after {
+    display: none;
+  }
+  html.page-boot .sb-brand,
+  html.page-boot .sb-status,
+  html.page-boot .sb-nav-item,
+  html.page-boot .sb-footer,
+  html.page-boot .welcome-logo-stage,
+  html.page-boot .welcome h1,
+  html.page-boot .welcome > p,
+  html.page-boot .welcome-prompt-group h2,
+  html.page-boot .welcome .hint-chip,
+  html.page-boot .composer-shell {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}

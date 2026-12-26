@@ -128,6 +128,8 @@ if (globalThis.__baaAppDelegationRegistered) {
     openJobHistory:    () => jobHistory.open(),
     openBusinessCanvas: () => window.BAA.businessCanvas.open(),
     toggleFocusMode:   () => sidebar.toggleFocusMode(),
+    toggleMobileSidebar: () => sidebar.toggleMobileSidebar(),
+    closeMobileSidebar: () => sidebar.closeMobileSidebar(),
     openSaveDialog:    () => sessions.openSaveDialog(),
     loadSavedList:     () => sessions.loadSavedList(),
     setSidebarNav:     (_el, nav) => sidebar.setSidebarNav(nav || "agent"),
@@ -235,6 +237,7 @@ if (globalThis.__baaAppDelegationRegistered) {
 
   sidebar.initAddSourceDropdown();
   sidebar.initPanelKeyClose();
+  window.BAA.brandEye?.init?.();
 
   // Click delegation
   document.addEventListener("click", e => {

@@ -21,7 +21,7 @@ import { mirrorGeneratedExport } from "../core/local-data-store.js";
 import { resetAutosave, triggerAutosave } from "../legacy/autosave.js";
 import { open as openCheckpoints } from "../legacy/checkpoints.js";
 import { commandHandlers } from "../legacy/command_handlers.js";
-import { resetSourceState } from "../legacy/datasource.js";
+import { refreshSessionSources, resetSourceState } from "../legacy/datasource.js";
 import {
   applyLiveEvent,
   open as openJobHistory,
@@ -976,6 +976,8 @@ import {
   async function _streamChat(payload, stepsEl, bubbleEl, typing) {
     // Let the backend localize tool-timeline labels / activity messages.
     payload.lang = window.getLang ? window.getLang() : "zh";
+    const selectedModel = $("model-sel")?.value || $("model-sel-sidebar")?.value || "";
+    if (selectedModel) payload.model_id = selectedModel;
     if (state.analysisContext && !payload.data_context) {
       payload.data_context = state.analysisContext;
     }
@@ -985,7 +987,10 @@ import {
     let receivedDone = false;
     let streamHadIssue = false;
     state._stopRequested = false;
+    const assistantMsgEl = bubbleEl?.closest?.(".msg.assistant") || null;
     $("messages").classList.add("streaming");
+    getUiIsland("chat")?.setMessageThinking?.(assistantMsgEl, true);
+    window.BAA.brandEye?.setThinking?.(true, assistantMsgEl);
     try {
       let retries = 0;
       let receivedEvent = false;
@@ -1020,6 +1025,9 @@ import {
               const event = JSON.parse(line.slice(6));
               receivedEvent = true;
               if (event.type === "autosave") serverSave = event;
+              if (event.type === "data_refs" && event.registered_source_id && sid === state.SID) {
+                void refreshSessionSources({ source_id: event.registered_source_id });
+              }
               if (event.type === "done") receivedDone = true;
               if (event.type === "error" || event.type === "stopped") streamHadIssue = true;
               await handleEvent(event, stepsEl, bubbleEl, typing);
@@ -1071,6 +1079,8 @@ import {
         await triggerAutosave(sid, serverSave);
       }
       $("messages").classList.remove("streaming");
+      getUiIsland("chat")?.setMessageThinking?.(assistantMsgEl, false);
+      window.BAA.brandEye?.setThinking?.(false, assistantMsgEl);
       _hideReconnectBadge(stepsEl);
       if (state.askUserPending) {
         state._streamReader = null;

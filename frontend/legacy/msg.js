@@ -2,6 +2,7 @@
 import { state } from "../core/app-store.js";
 import { $, scrollBottom, scrollReset } from "../core/dom.js";
 import { getUiIsland } from "../core/ui-registry.js";
+import { getCompactEyeSvg } from "../core/brand-eye.js";
 import { renderMd } from "./markdown.js";
 
   // ── 气泡内图片：no-referrer 策略绕过 OSS 防盗链 ─────────────────
@@ -75,7 +76,7 @@ import { renderMd } from "./markdown.js";
     if (options.variant) div.classList.add(`msg-${options.variant}`);
     const avatar = role === "user"
       ? "👤"
-      : `<img class="assistant-avatar-img" src="/static/Images/icon.png" alt="AI">`;
+      : `<span class="brand-eye assistant-avatar-eye" data-brand-eye data-eye-variant="compact" data-eye-surface="auto" aria-hidden="true">${getCompactEyeSvg()}<canvas class="brand-eye-canvas" aria-hidden="true"></canvas></span>`;
     div.innerHTML = `
       <div class="msg-avatar">${avatar}</div>
       <div class="msg-body">

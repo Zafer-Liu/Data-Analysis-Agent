@@ -38,7 +38,7 @@
 .local-service-model { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; font-size: var(--fs-sm); }
 .local-service-model > span { overflow-wrap: anywhere; min-width: 0; }
 .local-service-response { min-width: 0; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
-.local-service-response pre { background: var(--color-bg-subtle, var(--color-surface)); border: 1px solid var(--color-border); border-radius: var(--radius-sm); padding: 12px; margin: 8px 0 0; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+.local-service-response pre { background: var(--color-surface-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); padding: 12px; margin: 8px 0 0; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 @media (max-width: 560px) {
   .local-service-grid { grid-template-columns: minmax(0, 1fr); }
   .local-service-row-main { flex-basis: 100%; }
