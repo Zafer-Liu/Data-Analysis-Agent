@@ -354,11 +354,17 @@ def decide_workflow_knowledge_candidate(sid: str, candidate_id: str):
     from agent.workflows.knowledge import decide_knowledge_candidate
 
     body = request.get_json(silent=True) or {}
-    user_id = str(
-        request.headers.get("X-BAA-User-ID")
-        or body.get("user_id")
-        or "local-default"
-    ).strip()[:200]
+    from .auth import current_user, run_mode
+
+    if run_mode() in {"cloud", "desktop"}:
+        auth_user = current_user() or {}
+        user_id = str(auth_user.get("id") or "").strip()[:200]
+    else:
+        user_id = str(
+            request.headers.get("X-BAA-User-ID")
+            or body.get("user_id")
+            or "local-default"
+        ).strip()[:200]
     raw_category = body.get("category_id")
     try:
         category_id = int(raw_category) if raw_category is not None else None

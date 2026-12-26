@@ -11,6 +11,7 @@ from typing import Any
 
 from agent.hooks.loader import load_settings, serialize_settings
 from data.hooks_store import load_raw_settings, save_raw_settings
+from infrastructure.paths import is_cloud_managed_runtime
 
 
 def configure_hooks_from_agent(
@@ -21,6 +22,8 @@ def configure_hooks_from_agent(
     confirm_command_hooks: bool = False,
 ) -> str:
     """Validate and save hook settings proposed by the model."""
+    if is_cloud_managed_runtime():
+        raise ValueError("Hooks configuration is disabled in managed cloud")
     if not isinstance(settings, dict):
         raise ValueError("settings must be a JSON object")
     if _contains_command_hooks(settings):

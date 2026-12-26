@@ -15,10 +15,11 @@ import urllib.error
 import zipfile
 from pathlib import Path
 from typing import Any, Tuple, List
-from urllib.parse import urlsplit
 
 from flask import Blueprint, jsonify, request
 from infrastructure.paths import is_frozen, resource_root
+from infrastructure.public_web import open_outbound_urllib, validate_outbound_url
+from .local_access import require_admin_or_local
 
 log = logging.getLogger(__name__)
 
@@ -66,21 +67,9 @@ PROTECTED = {
 
 def _is_local_same_origin_request() -> bool:
     """Only let the browser on this machine open a native folder dialog."""
-    remote = (request.remote_addr or "").split("%", 1)[0]
-    if remote not in {"127.0.0.1", "::1"}:
-        return False
+    from .local_access import is_local_request_trusted
 
-    if request.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
-        return False
-
-    origin = request.headers.get("Origin")
-    if origin:
-        try:
-            if urlsplit(origin).netloc.lower() != request.host.lower():
-                return False
-        except ValueError:
-            return False
-    return True
+    return is_local_request_trusted()
 
 
 def _select_directory_windows(initial_dir: str = "") -> str:
@@ -444,6 +433,7 @@ def check_update():
 
 
 @bp.post("/api/system/update")
+@require_admin_or_local
 def zip_update():
     """
     Download the latest archive from GitHub and apply it to the project.
@@ -530,6 +520,32 @@ def zip_update():
     })
 
 
+def _sniff_image_mime(data: bytes) -> str:
+    """Return an image MIME type for recognized image bytes, else an empty string."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith(b"BM"):
+        return "image/bmp"
+    if data.startswith(b"\x00\x00\x01\x00"):
+        return "image/x-icon"
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        brand = data[8:12]
+        if brand in {b"avif", b"avis"}:
+            return "image/avif"
+        if brand in {b"heic", b"heix", b"hevc", b"mif1", b"msf1"}:
+            return "image/heic"
+    head = data[:1024].lstrip().lower()
+    if head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in head):
+        return "image/svg+xml"
+    return ""
+
+
 @bp.get("/api/proxy-image")
 def proxy_image():
     """Proxy an external image URL through the backend.
@@ -539,12 +555,13 @@ def proxy_image():
     and streams the image bytes back to the frontend.
 
     Query params:
-        url  — the full image URL to fetch (must be http/https)
+        url  — the full image URL to fetch (must be public http/https)
 
     Security:
-        - Only http/https URLs are accepted
-        - 10 MB size cap to prevent abuse
-        - Timeout of 30 s
+        - Only public http/https URLs are accepted (never loopback/private)
+        - Redirects are re-validated on every hop
+        - Response must be a recognized image; non-image bodies are discarded
+        - 10 MB size cap; 30 s timeout
     """
     from flask import request as _req, Response as _Resp
     url = (_req.args.get("url") or "").strip()
@@ -552,15 +569,10 @@ def proxy_image():
         return jsonify({"error": "Invalid URL"}), 400
 
     _SIZE_CAP = 10 * 1024 * 1024  # 10 MB
-
-    # Infer mimetype from URL extension as fallback
-    def _guess_mime(u: str) -> str:
-        u_lower = u.lower().split("?")[0]
-        if u_lower.endswith(".png"):  return "image/png"
-        if u_lower.endswith(".webp"): return "image/webp"
-        if u_lower.endswith(".gif"):  return "image/gif"
-        if u_lower.endswith(".svg"):  return "image/svg+xml"
-        return "image/jpeg"  # default
+    try:
+        validate_outbound_url(url, allow_private=False)
+    except ValueError as exc:
+        return jsonify({"error": f"URL not allowed: {exc}"}), 400
 
     # Try a list of Referer values — some OSS buckets allow no-referer
     # or require the platform's own domain.
@@ -577,14 +589,13 @@ def proxy_image():
             if referer:
                 headers["Referer"] = referer
             req_obj = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req_obj, timeout=30) as resp:
-                ct = resp.headers.get("Content-Type", "") or ""
-                # If OSS returns octet-stream, guess from URL
-                if "octet-stream" in ct or not ct.startswith("image/"):
-                    mimetype = _guess_mime(url)
-                else:
-                    mimetype = ct.split(";")[0].strip()
-                data = resp.read(_SIZE_CAP)
+            with open_outbound_urllib(req_obj, timeout=30, allow_private=False) as resp:
+                data = resp.read(_SIZE_CAP + 1)
+            if len(data) > _SIZE_CAP:
+                return jsonify({"error": "Remote image exceeds 10 MB limit"}), 413
+            mimetype = _sniff_image_mime(data)
+            if not mimetype:
+                return jsonify({"error": "Remote content is not an image"}), 415
             log.info("[proxy-image] fetched %d bytes (referer=%r) from %s",
                      len(data), referer or "(none)", url[:80])
             return _Resp(
@@ -669,6 +680,7 @@ def bge_model_status():
 
 
 @bp.post("/api/system/bge-model/download")
+@require_admin_or_local
 def bge_model_download():
     """Download BGE-small-zh model files from HuggingFace.
 
@@ -754,6 +766,7 @@ def embed_mode_get():
 
 
 @bp.post("/api/system/embed-mode")
+@require_admin_or_local
 def embed_mode_set():
     """Set the embedding mode at runtime.
 
@@ -789,6 +802,7 @@ def embed_cloud_config_get():
 
 
 @bp.put("/api/system/embed-cloud-config")
+@require_admin_or_local
 def embed_cloud_config_set():
     data = request.get_json(silent=True) or {}
     try:
@@ -810,6 +824,7 @@ def embed_cloud_config_set():
 
 
 @bp.post("/api/system/embed-rebuild")
+@require_admin_or_local
 def embed_rebuild():
     """Incrementally rebuild changed knowledge and Skill vectors."""
     try:

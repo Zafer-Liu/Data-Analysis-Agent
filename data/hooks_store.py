@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from agent.hooks.loader import default_settings, load_settings, serialize_settings
-from infrastructure.paths import content_data_path
+from infrastructure.paths import content_data_path, is_cloud_managed_runtime
 
 _HISTORY_LOCK = threading.Lock()
 _HISTORY_LIMIT = 500
@@ -158,9 +158,13 @@ def save_raw_settings(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_engine():
-    settings = load_hook_settings()
     from agent.hooks.engine import HookEngine
 
+    if is_cloud_managed_runtime():
+        # Managed cloud exposes no Hooks API; never execute persisted hooks in
+        # that mode even if a hooks.json appears in the shared transient dir.
+        return HookEngine([], enabled=False, allow_command_hooks=False)
+    settings = load_hook_settings()
     return HookEngine(
         settings.hooks,
         enabled=settings.enabled,

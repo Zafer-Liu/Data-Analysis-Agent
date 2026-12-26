@@ -199,7 +199,22 @@ def _serve(app, host: str, port: int):
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT") or os.environ.get("AGENT_PORT", 5001))
-    host = os.environ.get("BAA_HOST", "0.0.0.0")
-    log.info("\n  Business Analyst Agent → http://localhost:%s\n", port)
+    host = (os.environ.get("BAA_HOST") or "").strip() or "127.0.0.1"
+    from infrastructure.local_access import is_loopback_host, local_access_token
+
+    wildcard_bind = host in {"0.0.0.0", "::", "*"}
+    if is_loopback_host(host) or wildcard_bind:
+        log.info("\n  Business Analyst Agent → http://localhost:%s\n", port)
+    else:
+        log.info("\n  Business Analyst Agent → http://%s:%s\n", host, port)
+    if not is_loopback_host(host):
+        from api.auth import run_mode
+
+        if run_mode() != "cloud" and not local_access_token():
+            log.warning(
+                "  [security] BAA_HOST=%s exposes the service beyond loopback; "
+                "remote requests in local/desktop mode require BAA_LOCAL_TOKEN.\n",
+                host,
+            )
     log.info("  [WSGI] %s  (BAA_WSGI=gunicorn 可切换)\n", os.environ.get("BAA_WSGI", "waitress"))
     _serve(app, host, port)

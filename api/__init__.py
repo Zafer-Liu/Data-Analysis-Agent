@@ -4,7 +4,7 @@ import mimetypes
 import os
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, jsonify, render_template, request
+from flask import Flask, abort, jsonify, redirect, render_template, request
 from flask_cors import CORS
 from infrastructure.paths import resource_path
 
@@ -208,16 +208,27 @@ def create_app() -> Flask:
 
     @app.before_request
     def reject_cross_origin_writes():
-        """Block browser writes from an unrelated site while preserving CLI use."""
+        """Block browser writes from an unrelated origin while preserving CLI use."""
         if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
             return None
+        if (request.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
+            abort(403, description="Cross-origin write rejected")
         origin = (request.headers.get("Origin") or "").strip()
         if not origin:
             return None
         try:
+            from infrastructure.local_access import is_loopback_host
+
             parsed = urlsplit(origin)
             same_origin = parsed.netloc.lower() == request.host.lower()
-            local_origin = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+            request_parts = urlsplit(f"//{request.host}")
+            origin_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            request_port = request_parts.port or (443 if request.scheme == "https" else 80)
+            local_origin = (
+                is_loopback_host(parsed.hostname or "")
+                and is_loopback_host(request_parts.hostname or "")
+                and origin_port == request_port
+            )
         except ValueError:
             same_origin = local_origin = False
         if not same_origin and not local_origin:
@@ -246,6 +257,64 @@ def create_app() -> Flask:
         if not current_user():
             return jsonify({"error": "请先登录", "needs_auth": True}), 401
         return None
+
+    @app.before_request
+    def local_remote_access_guard():
+        """Keep local/desktop modes loopback-only unless BAA_LOCAL_TOKEN is set."""
+        if _run_mode() == "cloud":
+            return None
+        path = request.path
+        if (not path.startswith("/api/")
+                or path in {"/api/health", "/api/feishu-bot/events"}):
+            return None
+        if path == "/api/auth/login":
+            # Loopback login calls may arrive through a local proxy header in
+            # desktop mode; non-loopback Host/remote callers still need a token.
+            from infrastructure.local_access import is_loopback_address
+            from .local_access import is_local_hostname
+
+            if is_loopback_address(request.remote_addr) and is_local_hostname():
+                return None
+        from .local_access import is_local_request_trusted, request_has_valid_local_token
+
+        if is_local_request_trusted() or request_has_valid_local_token():
+            return None
+        return jsonify({
+            "error": "本地模式仅允许本机访问；如需远程访问，请设置 BAA_LOCAL_TOKEN，"
+                     "并通过 Authorization: Bearer、X-BAA-Token 或 /local-auth 登录。",
+            "code": "local_access_denied",
+        }), 403
+
+    @app.get("/local-auth")
+    def local_auth():
+        """Exchange BAA_LOCAL_TOKEN for an HttpOnly browser cookie."""
+        if _run_mode() == "cloud":
+            abort(404)
+        from infrastructure.local_access import local_access_token, token_matches
+
+        token = (request.args.get("token") or "").strip()
+        if not token_matches(token):
+            return jsonify({
+                "error": "Invalid or missing local access token",
+                "code": "local_auth_invalid",
+            }), 403
+        next_path = (request.args.get("next") or "/").strip()
+        if (not next_path.startswith("/") or next_path.startswith("//")
+                or any(ch in next_path for ch in ("\\", "\r", "\n", "%"))):
+            next_path = "/"
+        response = redirect(next_path)
+        forwarded_proto = (request.headers.get("X-Forwarded-Proto") or "").strip().lower()
+        response.set_cookie(
+            "baa_local_token",
+            local_access_token(),
+            httponly=True,
+            samesite="Strict",
+            secure=bool(request.is_secure or forwarded_proto == "https"),
+            max_age=7 * 24 * 3600,
+            path="/",
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/")
     def index():
@@ -367,5 +436,28 @@ def create_app() -> Flask:
         )
         response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
         return response
+
+    if _run_mode() != "cloud":
+        bind_host = ""
+        for name in ("BAA_HOST", "BAA_DESKTOP_HOST"):
+            value = (os.environ.get(name) or "").strip()
+            if value:
+                bind_host = value
+                break
+        if bind_host:
+            from infrastructure.local_access import is_loopback_host, local_access_token
+
+            if not is_loopback_host(bind_host):
+                if local_access_token():
+                    log.warning(
+                        "[security] non-loopback bind %s: remote API access requires BAA_LOCAL_TOKEN",
+                        bind_host,
+                    )
+                else:
+                    log.warning(
+                        "[security] non-loopback bind %s without BAA_LOCAL_TOKEN: "
+                        "remote requests to local/desktop modes are rejected",
+                        bind_host,
+                    )
 
     return app

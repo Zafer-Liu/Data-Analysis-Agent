@@ -64,16 +64,27 @@ def _load_saved_config() -> dict:
 
 
 _SAVED_CONFIG = _load_saved_config()
-_CLOUD_URL = (
-    os.environ.get("BAA_CLOUD_EMBED_URL")
-    or _SAVED_CONFIG.get("cloud_url")
-    or "https://embed.zafer-liu-product.xyz"
-).strip()
-_CLOUD_TOKEN = (
-    os.environ.get("BAA_CLOUD_EMBED_TOKEN")
-    or _SAVED_CONFIG.get("cloud_token")
-    or ""
-).strip()
+_DEFAULT_CLOUD_URL = "https://embed.zafer-liu-product.xyz"
+_ENV_CLOUD_URL = (os.environ.get("BAA_CLOUD_EMBED_URL") or "").strip()
+_ENV_CLOUD_TOKEN = (os.environ.get("BAA_CLOUD_EMBED_TOKEN") or "").strip()
+_SAVED_CLOUD_URL = str(_SAVED_CONFIG.get("cloud_url") or "").strip()
+_SAVED_CLOUD_TOKEN = str(_SAVED_CONFIG.get("cloud_token") or "").strip()
+_CLOUD_URL = (_ENV_CLOUD_URL or _SAVED_CLOUD_URL or _DEFAULT_CLOUD_URL).strip()
+# Bind environment tokens to the environment/default endpoint: after an admin
+# changes cloud_url through the UI, an old env token must not be sent there.
+if _ENV_CLOUD_TOKEN and (
+    _ENV_CLOUD_URL
+    or not _SAVED_CLOUD_URL
+    or _SAVED_CLOUD_URL.rstrip("/") == _DEFAULT_CLOUD_URL.rstrip("/")
+):
+    _CLOUD_TOKEN = _ENV_CLOUD_TOKEN
+elif _SAVED_CLOUD_TOKEN and (
+    not _ENV_CLOUD_URL
+    or _ENV_CLOUD_URL.rstrip("/") == _SAVED_CLOUD_URL.rstrip("/")
+):
+    _CLOUD_TOKEN = _SAVED_CLOUD_TOKEN
+else:
+    _CLOUD_TOKEN = ""
 _CLOUD_MODEL = (
     os.environ.get("BAA_CLOUD_EMBED_MODEL")
     or _SAVED_CONFIG.get("cloud_model")
@@ -333,10 +344,12 @@ def configure_cloud(
     if not normalized_model:
         raise ValueError("云端模型名不能为空")
     previous = (_CLOUD_URL, _CLOUD_MODEL, _CLOUD_TOKEN)
+    url_changed = normalized_url != (_CLOUD_URL or "").strip().rstrip("/")
     try:
         _CLOUD_URL = normalized_url
         _CLOUD_MODEL = normalized_model
-        if clear_token:
+        if clear_token or (url_changed and not (token is not None and str(token).strip())):
+            # Never reuse a saved bearer token against a different endpoint.
             _CLOUD_TOKEN = ""
         elif token is not None and str(token).strip():
             _CLOUD_TOKEN = str(token).strip()

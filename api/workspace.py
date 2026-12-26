@@ -19,6 +19,7 @@ import traceback
 from pathlib import Path
 from flask import Blueprint, request, jsonify
 
+from .local_access import require_local_execution
 from .state import session_manager, workspace_manager, require_session_ownership
 from data.workspace import validate_workdir
 from data.workspace_storage import (
@@ -271,6 +272,7 @@ def _safe_table_name(filename: str) -> str:
 
 
 @bp.post("/api/session/<sid>/workspace/mount")
+@require_local_execution
 @require_session_ownership
 def mount_workspace(sid: str):
     """挂载工作目录并自动注册目录内数据文件为 DataSource。
@@ -657,6 +659,7 @@ def preview_workspace_storage_cleanup(sid: str, workspace_id: str):
 
 
 @bp.post("/api/session/<sid>/workspaces/<workspace_id>/storage-cleanup")
+@require_local_execution
 @require_session_ownership
 def run_workspace_storage_cleanup(sid: str, workspace_id: str):
     """Execute confirmed D4 cleanup candidates with a manifest."""
@@ -798,6 +801,7 @@ def list_workspace_checkpoints(sid: str):
 
 
 @bp.post("/api/session/<sid>/workspace/checkpoints/<snapshot_id>/restore")
+@require_local_execution
 @require_session_ownership
 def restore_workspace_checkpoint(sid: str, snapshot_id: str):
     sess = session_manager.get_or_create(sid)
@@ -849,6 +853,7 @@ def restore_workspace_checkpoint(sid: str, snapshot_id: str):
 
 
 @bp.post("/api/session/<sid>/workspace/permission")
+@require_local_execution
 @require_session_ownership
 def update_workspace_permission(sid: str):
     """Update the mounted workspace's interactive file permission."""

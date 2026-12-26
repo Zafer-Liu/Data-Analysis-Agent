@@ -7,6 +7,7 @@ from threading import Event, Thread
 from flask import Blueprint, Response, request, jsonify, stream_with_context
 
 from agent.model_call_audit import audit_model_call
+from .local_access import require_local_execution
 from .state import (
     config_manager,
     session_manager,
@@ -468,6 +469,7 @@ def model_defaults():
 
 @bp.post("/api/models/set-builtin")
 @require_local_runtime_config
+@require_local_execution
 def set_builtin():
     d = request.json or {}
     provider = d.get("provider", "").strip()
@@ -501,6 +503,7 @@ def set_builtin():
 
 @bp.post("/api/models/clear-builtin")
 @require_local_runtime_config
+@require_local_execution
 def clear_builtin():
     d = request.json or {}
     ok, msg = config_manager.clear_builtin_config(d.get("provider", "").strip())
@@ -509,6 +512,7 @@ def clear_builtin():
 
 @bp.post("/api/models/add")
 @require_local_runtime_config
+@require_local_execution
 def add_model():
     d = request.json or {}
     try:
@@ -563,6 +567,7 @@ def _price_payload(data: dict) -> tuple[float | None, float | None, bool]:
 
 @bp.post("/api/models/update")
 @require_local_runtime_config
+@require_local_execution
 def update_model():
     d = request.json or {}
     try:
@@ -590,6 +595,7 @@ def update_model():
 
 @bp.post("/api/models/delete")
 @require_local_runtime_config
+@require_local_execution
 def delete_model():
     d = request.json or {}
     ok, msg = config_manager.delete_config(d.get("provider", "").strip())
@@ -600,6 +606,7 @@ def delete_model():
 
 @bp.post("/api/models/test")
 @require_local_runtime_config
+@require_local_execution
 def test_model():
     d = request.json or {}
     provider  = d.get("provider", "").strip()

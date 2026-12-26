@@ -21,12 +21,18 @@ def _scope_context() -> tuple[str, str, dict[str, Any]]:
         or body.get("session_id")
         or ""
     )
-    user_id = str(
-        request.headers.get("X-BAA-User-ID")
-        or request.args.get("user_id")
-        or body.get("user_id")
-        or "local-default"
-    ).strip()[:200]
+    from .auth import current_user, run_mode
+
+    if run_mode() in {"cloud", "desktop"}:
+        auth_user = current_user() or {}
+        user_id = str(auth_user.get("id") or "").strip()[:200]
+    else:
+        user_id = str(
+            request.headers.get("X-BAA-User-ID")
+            or request.args.get("user_id")
+            or body.get("user_id")
+            or "local-default"
+        ).strip()[:200]
     from data.workspace import workspace_manager
     workspace_id = str(workspace_manager.workspace_id_for_session(sid) or "")
     return user_id, workspace_id, body

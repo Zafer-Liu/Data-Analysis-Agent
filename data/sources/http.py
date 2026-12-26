@@ -6,7 +6,6 @@ import logging
 from typing import List, Tuple
 
 import pandas as pd
-import requests
 
 from ._utils import (
     _clean_identifier, _dedup_columns, _list_tables, _new_conn,
@@ -51,17 +50,25 @@ class HTTPAPIDataSource(DataSource):
         return headers
 
     def _load(self):
-        resp = requests.get(self._url, headers=self._build_headers(), timeout=30)
-        resp.raise_for_status()
-        content_type = resp.headers.get("Content-Type", "")
-        text = resp.text.strip()
-        if "csv" in content_type or (not text.startswith(("{", "["))):
-            try:
-                df = pd.read_csv(io.StringIO(resp.text))
-            except Exception:
+        from infrastructure.paths import is_cloud_managed_runtime
+        from infrastructure.public_web import open_outbound_url
+
+        with open_outbound_url(
+            self._url,
+            headers=self._build_headers(),
+            timeout=30,
+            allow_private=not is_cloud_managed_runtime(),
+        ) as (resp, _final_url):
+            resp.raise_for_status()
+            content_type = resp.headers.get("Content-Type", "")
+            raw_text = resp.text
+            if "csv" in content_type or (not raw_text.strip().startswith(("{", "["))):
+                try:
+                    df = pd.read_csv(io.StringIO(raw_text))
+                except Exception:
+                    df = _flatten_json(resp.json())
+            else:
                 df = _flatten_json(resp.json())
-        else:
-            df = _flatten_json(resp.json())
         if df.empty:
             raise ValueError("API 响应解析后为空，无法加载数据。")
         df.columns = _dedup_columns([_clean_identifier(c) for c in df.columns])

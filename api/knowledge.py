@@ -27,7 +27,6 @@ def _ensure_dir() -> None:
 
 def _scope_context() -> tuple[str, str]:
     """Resolve the trusted user plus the session's stable Workspace identity."""
-    import os as _os
     body = request.get_json(silent=True) if request.is_json else {}
     sid = str(
         request.args.get("session_id")
@@ -35,10 +34,11 @@ def _scope_context() -> tuple[str, str]:
         or (body or {}).get("session_id")
         or ""
     )
-    if bool(_os.environ.get("RAILWAY_PROJECT_ID")) or _os.environ.get("VERCEL") == "1":
+    from .auth import current_user, run_mode
+
+    if run_mode() in {"cloud", "desktop"}:
         # Never let a browser-supplied header/query override the authenticated
-        # tenant in managed cloud mode.
-        from .auth import current_user
+        # tenant in managed cloud or cloud-linked desktop mode.
         auth_user = current_user()
         user_id = auth_user["id"] if auth_user else ""
     else:

@@ -23,7 +23,9 @@ from data.feishu_bitable_service import (
     FeishuBitableError, list_bitable_tables, parse_bitable_reference, read_bitable_records,
 )
 from infrastructure.artifact_lifecycle import register_artifact
+from infrastructure.db_safety import validate_database_connection_string
 from infrastructure.paths import content_data_path
+from infrastructure.public_web import validate_outbound_url
 
 log = logging.getLogger(__name__)
 
@@ -297,6 +299,9 @@ def _restore_source(info: dict, *, sid: str = "", user_id: str = ""):
         conn = str(info.get("connection_string") or "")
         if not conn:
             raise ValueError("SQL 连接字符串为空")
+        db_error = validate_database_connection_string(conn)
+        if db_error:
+            raise ValueError(db_error)
         source = SQLDataSource(conn, name)
         tables = info.get("analysis_tables") or []
         if tables:
@@ -312,6 +317,10 @@ def _restore_source(info: dict, *, sid: str = "", user_id: str = ""):
         url = str(info.get("url") or "")
         if not url:
             raise ValueError("API URL 为空")
+        try:
+            validate_outbound_url(url, allow_private=not _is_cloud())
+        except ValueError as exc:
+            raise ValueError(f"API URL 不允许访问: {exc}") from exc
         return HTTPAPIDataSource(
             url,
             str(info.get("auth_type") or "none"),
@@ -704,6 +713,9 @@ def connect_db(sid: str):
     if not conn_str:
         return jsonify({"error": "连接字符串不能为空"}), 400
     conn_str = _encode_db_password(conn_str)
+    db_error = validate_database_connection_string(conn_str)
+    if db_error:
+        return jsonify({"error": db_error}), 400
     try:
         source = SQLDataSource(conn_str, display_name)
         sess = session_manager.get_or_create(sid)
@@ -1034,23 +1046,30 @@ def connect_feishu(sid: str):
 @require_session_ownership
 def connect_api(sid: str):
     d = request.json or {}
-    url = (d.get("url") or "").strip()
+    requested_url = (d.get("url") or "").strip()
     auth_type = (d.get("auth_type") or "none").strip()
     auth_value = (d.get("auth_value") or "").strip()
     display_name = (d.get("name") or "").strip()
 
-    # Fall back to saved config for blank fields
+    # Fall back to saved config for blank fields. Saved credentials are only
+    # reused for the saved endpoint, never for a URL supplied by the request.
     saved = datasource_config_manager.get("api") or {}
-    if not url:
-        url = saved.get("url", "")
+    saved_url = str(saved.get("url", "") or "").strip()
+    using_saved_url = not requested_url
+    url = requested_url or saved_url
     if not url:
         return jsonify({"error": "API URL 不能为空"}), 400
+    same_endpoint = using_saved_url or url.strip().rstrip("/") == saved_url.strip().rstrip("/")
     if not auth_type or auth_type == "none":
-        auth_type = saved.get("auth_type", "none")
-    if not auth_value:
+        auth_type = saved.get("auth_type", "none") if same_endpoint else "none"
+    if not auth_value and same_endpoint:
         auth_value = saved.get("auth_value", "")
     if auth_type not in ("none", "bearer", "api_key"):
         return jsonify({"error": "认证方式无效，支持: none / bearer / api_key"}), 400
+    try:
+        validate_outbound_url(url, allow_private=not _is_cloud())
+    except ValueError as exc:
+        return jsonify({"error": f"API URL 不允许访问: {exc}"}), 400
 
     try:
         source = HTTPAPIDataSource(url, auth_type, auth_value, display_name)

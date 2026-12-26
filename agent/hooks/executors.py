@@ -8,6 +8,9 @@ import shlex
 import subprocess
 import urllib.request
 
+from infrastructure.paths import is_cloud_managed_runtime
+from infrastructure.public_web import open_outbound_urllib
+
 from .models import Action, ActionResult, HookContext
 
 
@@ -57,7 +60,11 @@ def _execute_http(action: Action, ctx: HookContext) -> ActionResult:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     try:
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
-        with urllib.request.urlopen(request, timeout=action.timeout) as response:
+        with open_outbound_urllib(
+            request,
+            timeout=action.timeout,
+            allow_private=not is_cloud_managed_runtime(),
+        ) as response:
             output = response.read(4096).decode("utf-8", errors="replace")
             return ActionResult(output=output, success=200 <= response.status < 300)
     except Exception as exc:

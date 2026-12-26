@@ -365,7 +365,7 @@ def main() -> int:
 
         return run_frozen_smoke()
 
-    host = os.environ.get("BAA_DESKTOP_HOST", "127.0.0.1")
+    host = (os.environ.get("BAA_DESKTOP_HOST") or "").strip() or "127.0.0.1"
     try:
         port = int(os.environ.get("BAA_DESKTOP_PORT") or os.environ.get("AGENT_PORT") or 0)
     except ValueError:

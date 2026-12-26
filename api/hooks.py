@@ -9,6 +9,7 @@ from agent.hooks.events import DISPATCHED_EVENTS, EVENT_ALIASES, SUPPORTED_EVENT
 from agent.hooks.loader import ACTION_TYPES, ONCE_SCOPES, HookConfigError, load_settings, serialize_settings
 from agent.hooks.models import HookContext
 from data.hooks_store import clear_hook_history, list_hook_history, load_raw_settings, save_raw_settings
+from .local_access import require_local_execution
 
 bp = Blueprint("hooks", __name__)
 
@@ -20,16 +21,19 @@ def _disable_shared_hooks_in_cloud():
 
 
 @bp.get("/api/hooks/history")
+@require_local_execution
 def hook_history():
     return jsonify({"ok": True, "items": list_hook_history(request.args.get("limit", 50))})
 
 
 @bp.delete("/api/hooks/history")
+@require_local_execution
 def clear_history():
     return jsonify({"ok": True, "cleared": clear_hook_history()})
 
 
 @bp.get("/api/hooks")
+@require_local_execution
 def get_hooks():
     raw = load_raw_settings()
     try:
@@ -75,6 +79,7 @@ def get_hooks():
 
 
 @bp.put("/api/hooks")
+@require_local_execution
 def put_hooks():
     raw = request.json or {}
     try:
@@ -95,6 +100,7 @@ def validate_hooks():
 
 
 @bp.post("/api/hooks/test")
+@require_local_execution
 def test_hooks():
     raw = request.json or {}
     event = str(raw.get("event") or "turn_start")

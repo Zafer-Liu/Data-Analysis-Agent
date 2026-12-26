@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 from flask import Blueprint, request, jsonify
 from infrastructure.paths import is_cloud_managed_runtime, resource_path
+from .local_access import is_local_request_trusted, require_local_execution
 from .state import require_local_runtime_config
 
 log = logging.getLogger(__name__)
@@ -14,30 +15,81 @@ log = logging.getLogger(__name__)
 bp = Blueprint("mcp", __name__)
 
 # Shell metacharacters that must not appear in stdio args
-_SHELL_META_RE = re.compile(r'[;&|`$<>()\n]|\|\||&&')
+_SHELL_META_RE = re.compile(r'[;&|`$<>()\r\n]|\|\||&&')
+# Stricter set for Windows cmd.exe shims (.cmd/.bat)
+_CMD_SHIM_META_RE = re.compile(r'[%^!"\'&|<>()\r\n]')
 
-# Env keys that could hijack subprocess execution
+# Env keys that could hijack subprocess execution (matched case-insensitively)
 _BLOCKED_ENV_KEYS = frozenset({
-    "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
-    "DYLD_LIBRARY_PATH", "PYTHONPATH",
+    "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "GCONV_PATH",
+    "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
+    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE",
+    "PYTHONINSPECT", "PYTHONBREAKPOINT", "PYTHONEXECUTABLE",
+    "NODE_OPTIONS", "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE",
+    "BASH_ENV", "ENV", "BROWSER",
+    "EDITOR", "VISUAL", "PAGER", "MANPAGER", "GIT_EDITOR", "GIT_PAGER",
+    "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS", "SUDO_ASKPASS",
+    "GIT_EXTERNAL_DIFF", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", "GIT_CONFIG",
+    "LESSOPEN", "LESSCLOSE", "PERL5OPT", "PERL5LIB", "RUBYOPT", "RUBYLIB",
+    "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+    "MAVEN_OPTS", "GRADLE_OPTS",
+    "DENO_DIR", "DENO_INSTALL_ROOT",
 })
+_BLOCKED_ENV_PREFIXES = ("PIP_", "UV_", "NPM_CONFIG_", "LD_", "DYLD_", "GIT_CONFIG_")
 
 # Mirrored from mcp_manager — validated at API layer before reaching transport
-from agent.mcp_manager import STDIO_ALLOWED_COMMANDS
+from agent.mcp_manager import (
+    STDIO_ALLOWED_COMMANDS,
+    is_allowed_stdio_command,
+    is_cmd_shim_command,
+)
+from agent.mcp_access import ROLES, approved, restriction, signature
+from infrastructure.public_web import validate_outbound_url
 
 
 def _validate_stdio(command: str, args: list, env: dict) -> tuple[bool, str]:
-    # Strip directory and extension so both a bare "node" and a full
-    # "C:\Program Files\nodejs\node.exe" validate against the whitelist.
-    basename = os.path.splitext(os.path.basename(command or ""))[0]
-    if basename not in STDIO_ALLOWED_COMMANDS:
+    command_text = str(command or "").strip()
+    if not is_allowed_stdio_command(command_text):
         return False, f"命令 '{command}' 不在安全白名单中（允许: {', '.join(sorted(STDIO_ALLOWED_COMMANDS))}）"
+    if any(ch in command_text for ch in ("\x00", "\r", "\n")):
+        return False, "命令路径包含非法控制字符"
+    cmd_shim = is_cmd_shim_command(command_text)
+    if cmd_shim and _CMD_SHIM_META_RE.search(command_text):
+        return False, "命令路径包含不允许的 cmd 特殊字符"
     for arg in args:
-        if _SHELL_META_RE.search(str(arg)):
+        arg_text = str(arg)
+        if _SHELL_META_RE.search(arg_text):
             return False, f"参数包含不允许的 shell 特殊字符: {arg!r}"
-    for key in env:
-        if key in _BLOCKED_ENV_KEYS:
-            return False, f"不允许覆盖环境变量: {key}"
+        if cmd_shim and _CMD_SHIM_META_RE.search(arg_text):
+            return False, f"参数包含不允许的 cmd 特殊字符: {arg!r}"
+    for key, value in env.items():
+        key_name = str(key or "").strip()
+        upper = key_name.upper()
+        if (upper in _BLOCKED_ENV_KEYS
+                or any(upper.startswith(prefix) for prefix in _BLOCKED_ENV_PREFIXES)):
+            return False, f"不允许覆盖环境变量: {key_name}"
+        value_text = str(value)
+        if any(ch in value_text for ch in ("\x00", "\r", "\n")):
+            return False, f"环境变量 {key_name} 包含非法控制字符"
+        if cmd_shim and _CMD_SHIM_META_RE.search(value_text):
+            return False, f"环境变量 {key_name} 包含不允许的 cmd 特殊字符"
+    return True, ""
+
+
+def _headers_equal(left: dict, right: dict) -> bool:
+    def normalized(value: dict) -> dict[str, str]:
+        return {
+            str(key or "").strip().lower(): str(item)
+            for key, item in value.items()
+        }
+    return normalized(left) == normalized(right)
+
+
+def _validate_sse_url(url: str) -> tuple[bool, str]:
+    try:
+        validate_outbound_url(str(url or "").strip(), allow_private=True)
+    except ValueError as exc:
+        return False, f"SSE 地址不允许访问: {exc}"
     return True, ""
 
 
@@ -138,9 +190,15 @@ def list_servers():
     servers = cfg_mgr.list_servers()
     runtime = {s["server_id"]: s for s in mcp_mgr.get_all_status()}
     result = []
+    summary_only = request.args.get('summary') == '1'
     for sid, cfg in servers.items():
+        if summary_only:
+            rt = runtime.get(sid, {})
+            result.append({'status': rt.get('status', 'disconnected'), 'tool_count': rt.get('tool_count', 0)})
+            continue
         entry = dict(cfg)
-        if is_cloud_managed_runtime():
+        entry.pop('acquisition', None)
+        if is_cloud_managed_runtime() or not is_local_request_trusted():
             entry["env"] = {key: "" for key in (entry.get("env") or {})}
             entry["headers"] = {key: "" for key in (entry.get("headers") or {})}
         rt = runtime.get(sid, {})
@@ -158,6 +216,7 @@ def list_servers():
 
 @bp.post("/api/mcp/servers")
 @require_local_runtime_config
+@require_local_execution
 def add_server():
     data = request.get_json(force=True) or {}
     server_id = (data.get("server_id") or "").strip()
@@ -165,8 +224,8 @@ def add_server():
     transport = (data.get("transport") or "").strip()
     description = (data.get("description") or "").strip()
 
-    if not server_id:
-        return jsonify({"error": "server_id 不能为空"}), 400
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", server_id) or "__" in server_id:
+        return jsonify({"error": "服务器 ID 仅支持字母、数字、短横线和单下划线"}), 400
     if transport not in ("stdio", "sse"):
         return jsonify({"error": "transport 必须是 'stdio' 或 'sse'"}), 400
 
@@ -190,6 +249,9 @@ def add_server():
             return jsonify({"error": "SSE transport 需要 url"}), 400
         if not isinstance(headers, dict):
             return jsonify({"error": "headers 必须是对象"}), 400
+        ok, err = _validate_sse_url(url)
+        if not ok:
+            return jsonify({"error": err}), 400
         command, args, env = "", [], {}
 
     from LLM.mcp_config_manager import MCPServerConfig, get_mcp_config_manager
@@ -220,6 +282,7 @@ def add_server():
 
 @bp.put("/api/mcp/servers/<server_id>")
 @require_local_runtime_config
+@require_local_execution
 def update_server(server_id: str):
     data = request.get_json(force=True) or {}
     cfg_mgr, mcp_mgr = _get_managers()
@@ -247,9 +310,27 @@ def update_server(server_id: str):
         updates.update(command=command, args=args, env=env, url="", headers={})
     else:
         url     = (data.get("url") or existing.url).strip()
-        headers = data.get("headers", existing.headers)
         if not url:
             return jsonify({"error": "SSE transport 需要 url"}), 400
+        ok, err = _validate_sse_url(url)
+        if not ok:
+            return jsonify({"error": err}), 400
+        url_changed = (
+            url.rstrip("/") != str(existing.url or "").strip().rstrip("/")
+        )
+        if "headers" in data:
+            headers = data.get("headers")
+            if headers is None:
+                headers = {}
+            if (url_changed and isinstance(headers, dict)
+                    and _headers_equal(headers, existing.headers)):
+                # The UI pre-fills saved headers; changing the URL must not
+                # carry those credentials to the new endpoint.
+                headers = {}
+        elif url_changed:
+            headers = {}
+        else:
+            headers = existing.headers
         if not isinstance(headers, dict):
             return jsonify({"error": "headers 必须是对象"}), 400
         updates.update(url=url, headers=headers, command="", args=[], env={})
@@ -260,6 +341,8 @@ def update_server(server_id: str):
 
     # Re-register updated config and reconnect
     mcp_mgr.remove_server(server_id)
+    if not cfg_mgr.get_server(server_id).enabled:
+        return jsonify({"ok": True, "message": msg})
     mcp_mgr.add_server(cfg_mgr.get_server(server_id))
     def _bg():
         mcp_mgr.connect_server(server_id)
@@ -270,6 +353,7 @@ def update_server(server_id: str):
 
 @bp.delete("/api/mcp/servers/<server_id>")
 @require_local_runtime_config
+@require_local_execution
 def remove_server(server_id: str):
     cfg_mgr, mcp_mgr = _get_managers()
     mcp_mgr.remove_server(server_id)
@@ -281,26 +365,31 @@ def remove_server(server_id: str):
 
 @bp.post("/api/mcp/servers/<server_id>/enable")
 @require_local_runtime_config
+@require_local_execution
 def enable_server(server_id: str):
-    cfg_mgr, _ = _get_managers()
+    cfg_mgr, mcp_mgr = _get_managers()
     ok, msg = cfg_mgr.set_enabled(server_id, True)
     if not ok:
         return jsonify({"error": msg}), 404
+    mcp_mgr.load_from_config(cfg_mgr)
     return jsonify({"ok": True, "message": msg})
 
 
 @bp.post("/api/mcp/servers/<server_id>/disable")
 @require_local_runtime_config
+@require_local_execution
 def disable_server(server_id: str):
-    cfg_mgr, _ = _get_managers()
+    cfg_mgr, mcp_mgr = _get_managers()
     ok, msg = cfg_mgr.set_enabled(server_id, False)
     if not ok:
         return jsonify({"error": msg}), 404
+    mcp_mgr.remove_server(server_id)
     return jsonify({"ok": True, "message": msg})
 
 
 @bp.post("/api/mcp/servers/<server_id>/connect")
 @require_local_runtime_config
+@require_local_execution
 def connect_server(server_id: str):
     _, mcp_mgr = _get_managers()
 
@@ -313,12 +402,58 @@ def connect_server(server_id: str):
 
 @bp.get("/api/mcp/servers/<server_id>/tools")
 def server_tools(server_id: str):
-    _, mcp_mgr = _get_managers()
-    status = mcp_mgr.get_server_status(server_id)
-    if not status:
+    cfg_mgr, mcp_mgr = _get_managers()
+    cfg = cfg_mgr.get_server(server_id)
+    if not cfg:
         return jsonify({"error": "服务器不存在"}), 404
-    tools = mcp_mgr.get_server_tools(server_id)
+    tools = []
+    for tool in mcp_mgr.get_server_tools(server_id):
+        grant = approved(cfg, tool)
+        policy = {
+            'role': grant.role if grant else '',
+            'keywords': list(grant.keywords) if grant else [],
+            'reason': restriction(cfg, tool),
+            'editable': cfg.enabled and not is_cloud_managed_runtime(),
+            'fingerprint': '' if is_cloud_managed_runtime() else signature(cfg, tool),
+        }
+        # Never trust a similarly named field advertised by a remote server.
+        tools.append({**tool, 'acquisition': policy})
     return jsonify({"server_id": server_id, "tools": tools})
+
+
+@bp.put('/api/mcp/servers/<server_id>/acquisition')
+@require_local_runtime_config
+@require_local_execution
+def authorize_acquisition(server_id: str):
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get('tool'), str) or not isinstance(body.get('role'), str):
+        return jsonify(error='必须指定工具及用途'), 400
+    cfg_mgr, mcp_mgr = _get_managers()
+    cfg = cfg_mgr.get_server(server_id)
+    if not cfg:
+        return jsonify(error='服务器不存在'), 404
+    name, role = body['tool'], body['role']
+    grant = None
+    if role:
+        if role not in ROLES or body.get('confirm_read_only') is not True:
+            return jsonify(error='请确认已核实工具只读用途'), 400
+        matches = [t for t in mcp_mgr.get_server_tools(server_id) if t.get('name') == name]
+        if not cfg.enabled or len(matches) != 1 or signature(cfg, matches[0]) != body.get('fingerprint'):
+            return jsonify(error='连接或工具定义已变化，请重新打开工具列表'), 409
+        reason = restriction(cfg, matches[0])
+        if reason:
+            return jsonify(error=reason), 400
+        keywords = body.get('keywords', [])
+        if not isinstance(keywords, list) or len(keywords) > 8 or not all(
+            isinstance(k, str) and 2 <= len(k.strip()) <= 40 for k in keywords
+        ):
+            return jsonify(error='最多 8 个关键词，每个 2 至 40 字符'), 400
+        grant = {'role': role, 'fingerprint': signature(cfg, matches[0]),
+                 'keywords': list(dict.fromkeys(k.strip().casefold() for k in keywords))}
+    ok, message = cfg_mgr.set_acquisition(cfg, name, grant)
+    if not ok:
+        return jsonify(error=message), 409
+    return jsonify(ok=True, role=role, keywords=grant['keywords'] if grant else [])
 
 
 # ---------------------------------------------------------------------------
@@ -371,8 +506,7 @@ def _sanitize_parsed(data: dict) -> tuple[dict, list[str]]:
 
     if transport == "stdio":
         command = str(data.get("command") or "").strip()
-        basename = os.path.splitext(os.path.basename(command))[0]
-        if basename not in _ALLOWED_COMMANDS:
+        if not is_allowed_stdio_command(command):
             warnings.append(f"命令 '{command}' 不在安全白名单，已清空 — 请手动填写")
             command = ""
 
@@ -425,6 +559,7 @@ def _sanitize_parsed(data: dict) -> tuple[dict, list[str]]:
 
 @bp.post("/api/mcp/parse")
 @require_local_runtime_config
+@require_local_execution
 def parse_mcp_config():
     """Use the configured LLM to parse free-form MCP server descriptions."""
     data = request.get_json(force=True) or {}
@@ -676,6 +811,7 @@ def _llm_enrich(pkg: dict, readme: str) -> tuple[str, dict, list, list]:
 
 @bp.post("/api/mcp/scan-local")
 @require_local_runtime_config
+@require_local_execution
 def scan_local():
     """Scan a local MCP package directory and infer its stdio configuration."""
     data = request.get_json(force=True) or {}

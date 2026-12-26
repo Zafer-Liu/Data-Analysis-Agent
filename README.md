@@ -129,6 +129,8 @@ Show monthly sales and plot the trend.
 
 Running the source directly requires no cloud login. See [installation options](#install) and [model configuration](#llm-config) for more details.
 
+By default `python app.py` listens only on `127.0.0.1:5001`. If you intentionally expose it on a network (for example `BAA_HOST=0.0.0.0`), requests from non-loopback clients in local/desktop mode are rejected unless `BAA_LOCAL_TOKEN` is set and supplied through `Authorization: Bearer`, `X-BAA-Token`, or once through `/local-auth?token=<token>` in a browser (which sets an HttpOnly cookie). Hooks, stdio MCP servers, workspace mounts, and model configuration remain loopback-only unless `BAA_ALLOW_REMOTE_EXEC=1` is also set. Self-hosted containers that are not running in managed cloud mode (`RAILWAY_PROJECT_ID` / `VERCEL`) need the same token.
+
 Optional machine-learning, deep-learning, packaging, and test dependencies live in [`requirements/`](./requirements/README.md). See the [product specification](./Information/PRODUCT.md) and [frontend build guide](./frontend/README.md) for development details.
 
 ---

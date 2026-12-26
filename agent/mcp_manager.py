@@ -25,11 +25,31 @@ import time
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional, Tuple
 
+from .mcp_access import PublicArgumentError, ReadGrant, approved, validate_public_arguments
+
 log = logging.getLogger(__name__)
 
 STDIO_ALLOWED_COMMANDS = frozenset({
     "uvx", "uv", "npx", "npm", "node", "python", "python3", "deno"
 })
+
+
+def is_allowed_stdio_command(command: str) -> bool:
+    """Allow exact whitelisted executables (including versioned python3.x)."""
+    basename = os.path.basename(str(command or "").strip()).lower()
+    if not basename:
+        return False
+    stem = basename
+    for extension in (".exe", ".cmd", ".bat"):
+        if stem.endswith(extension):
+            stem = stem[: -len(extension)]
+            break
+    if stem in STDIO_ALLOWED_COMMANDS:
+        return True
+    if stem.startswith("python3."):
+        version = stem[len("python3."):]
+        return bool(version) and version.isdigit()
+    return False
 
 
 def _resolve_command(command: str) -> str:
@@ -68,6 +88,20 @@ def _resolve_command(command: str) -> str:
                     return cand
 
     return command
+
+
+def is_cmd_shim_command(command: str) -> bool:
+    """True when *command* would be launched through cmd.exe on Windows."""
+    text = str(command or "").strip()
+    if not text:
+        return False
+    if text.lower().endswith((".cmd", ".bat")):
+        return True
+    if os.name != "nt":
+        return False
+    if os.path.sep in text or (os.altsep and os.altsep in text):
+        return False
+    return _resolve_command(text).lower().endswith((".cmd", ".bat"))
 
 
 def _build_stdio_argv(command: str, args: List[str]) -> List[str]:
@@ -139,7 +173,7 @@ def validate_mcp_args(input_schema: dict, args: dict) -> Tuple[bool, str]:
     for key, val in args.items():
         prop = properties.get(key, {})
         expected_type = prop.get("type")
-        if expected_type and expected_type in type_map:
+        if isinstance(expected_type, str) and expected_type in type_map:
             if not isinstance(val, type_map[expected_type]):
                 return False, f"参数 '{key}' 类型错误: 期望 {expected_type}"
     return True, ""
@@ -168,10 +202,10 @@ class BaseTransport(ABC):
 
 class StdioTransport(BaseTransport):
     def __init__(self, command: str, args: List[str], env: Dict[str, str]):
-        # Validate against the basename (without extension) so both a bare
-        # "node" and a full "C:\Program Files\nodejs\node.exe" pass the whitelist.
-        basename = os.path.splitext(os.path.basename(command))[0]
-        if basename not in STDIO_ALLOWED_COMMANDS:
+        # Match the exact basename (allowing .exe/.cmd/.bat) so both a bare
+        # "node" and a full "C:\Program Files\nodejs\node.exe" pass the whitelist
+        # while "python3.11-config" or similar lookalikes do not.
+        if not is_allowed_stdio_command(command):
             raise ValueError(f"命令 '{command}' 不在白名单中")
         # Resolve "node"/"npx"/... to an absolute executable path. On Windows
         # create_subprocess_exec won't find bare command names or .cmd shims.
@@ -190,6 +224,7 @@ class StdioTransport(BaseTransport):
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                limit=4 * 1024 * 1024,  # JSON-RPC table results frequently exceed asyncio's 64 KiB default.
                 env=self._env,
             )
         except (FileNotFoundError, NotADirectoryError) as e:
@@ -258,8 +293,11 @@ class StdioTransport(BaseTransport):
 
 
 class SSETransport(BaseTransport):
+    """HTTP MCP: accept JSON and event-stream replies on the same POST endpoint."""
+    _MAX_REPLY = 4 * 1024 * 1024
+
     def __init__(self, url: str, headers: Dict[str, str]):
-        self._base_url = url.rstrip("/")
+        self._base_url = url
         self._headers = headers
         self._client: Optional[Any] = None
         self._endpoint: Optional[str] = None
@@ -267,75 +305,95 @@ class SSETransport(BaseTransport):
         self._lock = asyncio.Lock()
 
     async def connect(self) -> None:
+        import httpx
+        headers = httpx.Headers(self._headers)
+        headers['Accept'] = 'application/json, text/event-stream'
+        self._client = httpx.AsyncClient(headers=headers, timeout=30, follow_redirects=False)
+        self._endpoint = self._base_url
         try:
-            import httpx
-        except ImportError:
-            raise RuntimeError("httpx 未安装，SSE transport 需要: pip install httpx")
+            # Streamable HTTP does not require a GET stream. Keep endpoint discovery
+            # for existing SSE configurations without forwarding headers off-origin.
+            base = httpx.URL(self._base_url)
+            if not base.path.rstrip('/').endswith('/mcp'):
+                async with self._client.stream('GET', base, headers={'Accept': 'text/event-stream'}) as resp:
+                    if resp.status_code not in (400, 405, 406):
+                        resp.raise_for_status()
+                        async for line in resp.aiter_lines():
+                            if not line.startswith('data:'):
+                                continue
+                            payload = line[5:].strip()
+                            if payload.startswith('{'):
+                                payload = json.loads(payload).get('endpoint', '')
+                            if not payload:
+                                continue
+                            endpoint = base.join(payload)
+                            if (endpoint.scheme, endpoint.host, endpoint.port) != (base.scheme, base.host, base.port):
+                                raise ConnectionError('MCP endpoint changed origin')
+                            self._endpoint = str(endpoint)
+                            break
+            version = '2025-06-18' if self._endpoint == self._base_url else '2024-11-05'
+            result = await self.send_request('initialize', {
+                'protocolVersion': version, 'capabilities': {},
+                'clientInfo': {'name': 'MCPClient', 'version': '1.0'},
+            })
+            if result.get('protocolVersion'):
+                self._client.headers['MCP-Protocol-Version'] = result['protocolVersion']
+            async with self._client.stream('POST', self._endpoint, json={
+                'jsonrpc': '2.0', 'method': 'notifications/initialized', 'params': {},
+            }) as response:
+                response.raise_for_status()
+        except BaseException:
+            await self.close()
+            raise
 
-        self._client = httpx.AsyncClient(headers=self._headers, timeout=30)
-        # Discover the POST endpoint from the SSE stream's first event
-        endpoint = None
-        try:
-            async with self._client.stream("GET", self._base_url) as resp:
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if line.startswith("data:"):
-                        payload = line[5:].strip()
-                        try:
-                            obj = json.loads(payload)
-                            if isinstance(obj, dict) and "endpoint" in obj:
-                                endpoint = obj["endpoint"]
-                                break
-                        except json.JSONDecodeError:
-                            # some servers send plain URL string
-                            if payload.startswith("http"):
-                                endpoint = payload
-                                break
-                    if endpoint:
-                        break
-        except Exception as e:
-            raise ConnectionError(f"SSE 连接失败: {e}")
+    @staticmethod
+    def _matches(data, request_id):
+        return isinstance(data, dict) and data.get('id') == request_id and ('result' in data or 'error' in data)
 
-        if not endpoint:
-            # Fall back to base URL as POST endpoint
-            endpoint = self._base_url
-        self._endpoint = endpoint
-
-        await self._initialize()
-
-    async def _initialize(self) -> None:
-        resp = await self.send_request("initialize", {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "business-analytics-agent", "version": "1.0"},
-        })
-        log.debug("[sse] initialize response: %s", resp)
-        # send initialized notification
-        await self._post_notification("notifications/initialized", {})
-
-    async def _post_notification(self, method: str, params: dict) -> None:
-        notif = {"jsonrpc": "2.0", "method": method, "params": params}
-        await self._client.post(self._endpoint, json=notif)
+    async def _read_reply(self, response, request_id):
+        event_stream = 'text/event-stream' in response.headers.get('content-type', '').lower()
+        size, buffer, lines = 0, bytearray(), []
+        async for chunk in response.aiter_bytes():
+            size += len(chunk)
+            if size > self._MAX_REPLY:
+                raise RuntimeError('MCP response exceeded size limit')
+            buffer.extend(chunk)
+            if not event_stream:
+                continue
+            # Break at the matching response even when the server keeps the stream open.
+            parts = buffer.split(b'\n')
+            buffer = parts.pop()
+            for line in parts:
+                line = line.rstrip(b'\r')
+                if line.startswith(b'data:'):
+                    lines.append(line[5:].lstrip(b' '))
+                elif not line and lines:
+                    data = json.loads(b'\n'.join(lines))
+                    lines.clear()
+                    if self._matches(data, request_id):
+                        return data
+        if event_stream and buffer.startswith(b'data:'):
+            lines.append(buffer[5:].lstrip(b' '))
+        raw = b'\n'.join(lines) if event_stream else buffer
+        if raw:
+            data = json.loads(raw)
+            if self._matches(data, request_id):
+                return data
+        raise RuntimeError('MCP response missing matching request ID')
 
     async def send_request(self, method: str, params: dict) -> Any:
-        import httpx
         async with self._lock:
             self._req_id += 1
-            payload = {
-                "jsonrpc": "2.0",
-                "id": self._req_id,
-                "method": method,
-                "params": params,
-            }
-            try:
-                resp = await self._client.post(self._endpoint, json=payload, timeout=60)
-                resp.raise_for_status()
-                data = resp.json()
-            except httpx.HTTPStatusError as e:
-                raise RuntimeError(f"HTTP {e.response.status_code}: {e.response.text[:200]}")
-            if "error" in data:
-                raise RuntimeError(data["error"].get("message", "MCP SSE error"))
-            return data.get("result")
+            payload = {'jsonrpc': '2.0', 'id': self._req_id, 'method': method, 'params': params}
+            async with self._client.stream('POST', self._endpoint, json=payload, timeout=60) as resp:
+                if not resp.is_success:
+                    raise RuntimeError(f'MCP HTTP {resp.status_code}')
+                if method == 'initialize' and resp.headers.get('Mcp-Session-Id'):
+                    self._client.headers['Mcp-Session-Id'] = resp.headers['Mcp-Session-Id']
+                data = await self._read_reply(resp, self._req_id)
+            if 'error' in data:
+                raise RuntimeError('MCP JSON-RPC request failed')
+            return data['result']
 
     async def close(self) -> None:
         if self._client:
@@ -521,8 +579,14 @@ class MCPServerConnection:
         self._tools_cache = []
         self._openai_schemas = []
 
+    def read_grant(self, name: str) -> ReadGrant | None:
+        if self.status != STATUS_CONNECTED or not self._transport:
+            return None
+        matches = [t for t in self._tools_cache if t.get('name') == name]
+        return approved(self._config, matches[0]) if len(matches) == 1 else None
+
     def get_openai_schemas(self) -> List[dict]:
-        return self._openai_schemas if self.status == STATUS_CONNECTED else []
+        return self._openai_schemas if self._config.enabled and self.status == STATUS_CONNECTED else []
 
     def to_status_dict(self) -> dict:
         return {
@@ -562,7 +626,11 @@ class MCPManager:
         if not self._loop or not self._loop.is_running():
             raise RuntimeError("MCPManager event loop not running")
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return future.result(timeout=timeout)
+        try:
+            return future.result(timeout=timeout)
+        except TimeoutError:
+            future.cancel()
+            raise
 
     def load_from_config(self, mcp_config_manager) -> None:
         """Register all enabled servers from MCPConfigManager (no connections yet)."""
@@ -624,6 +692,52 @@ class MCPManager:
         if not conn or conn.status != STATUS_CONNECTED:
             return []
         return conn._tools_cache
+
+    def acquisition_grants(self) -> dict[str, ReadGrant]:
+        """A connected server is not an approval. Ignore ambiguous duplicate tool names."""
+        with self._lock:
+            grants = {}
+            for conn in self._connections.values():
+                if conn.status != STATUS_CONNECTED:
+                    continue
+                for name in getattr(conn._config, 'acquisition', {}) or {}:
+                    grant = conn.read_grant(name)
+                    if grant is not None:
+                        grants[grant.name] = grant
+            return grants
+
+    def read_public(self, grant: ReadGrant, args: dict, observed_urls, *, timeout=20):
+        """Do not retry against a replacement transport or changed tool definition."""
+        _, server_id, name = grant.name.split('__', 2)
+        with self._lock:
+            conn = self._connections.get(server_id)
+        if not conn or conn.read_grant(name) != grant:
+            raise PermissionError('MCP 已断开或只读授权已变更')
+        tool = next(t for t in conn._tools_cache if t.get('name') == name)
+        schema = tool.get('inputSchema') or {}
+        try:
+            validate_public_arguments(grant, args, schema, observed_urls)
+        except ValueError as exc:
+            raise PublicArgumentError('Unsupported public query parameters') from exc
+        valid, reason = validate_mcp_args(schema, args)
+        if not valid:
+            raise PublicArgumentError(reason)
+
+        async def send():
+            with self._lock:
+                if self._connections.get(server_id) is not conn or conn.read_grant(name) != grant:
+                    raise PermissionError('MCP 授权已失效')
+                transport = conn._transport
+            result = await asyncio.wait_for(transport.send_request('tools/call', {
+                'name': name, 'arguments': args,
+            }), timeout=timeout)
+            with self._lock:
+                if (self._connections.get(server_id) is not conn or conn._transport is not transport
+                        or conn.read_grant(name) != grant):
+                    raise PermissionError('调用期间 MCP 授权已变更')
+            return result
+
+        return self._submit(send(), timeout=timeout + 1)
 
     def call_tool(self, tool_name: str, args: dict) -> str:
         """

@@ -26,7 +26,12 @@ COPY . .
 # Sample data for cloud demo (Railway only, not used in local dev)
 COPY deploy/samples/ /app/deploy_samples/
 
-# Railway injects PORT env var; app.py already reads it
+# Railway injects PORT env var; app.py already reads it.
+# Managed cloud needs all interfaces. Self-hosted containers run in local
+# mode: non-loopback clients need BAA_LOCAL_TOKEN (Authorization: Bearer,
+# X-BAA-Token, or /local-auth?token=... for a browser cookie); Hooks, stdio
+# MCP, workspace mounts and model configuration remain loopback-only unless
+# BAA_ALLOW_REMOTE_EXEC=1 is also set.
 ENV BAA_HOST=0.0.0.0
 ENV BAA_SKIP_DEPENDENCY_CHECK=1
 ENV BAA_WSGI=gunicorn

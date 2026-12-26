@@ -31,7 +31,14 @@ from typing import Dict, Optional, List
 
 from .system_workspace import SystemWorkspace
 from .workspace_metadata import WorkspaceMetadataStore, workspace_metadata_store
-from infrastructure.paths import content_data_path, content_data_root, resource_path, resource_root
+from infrastructure.paths import (
+    account_data_root,
+    content_data_path,
+    content_data_root,
+    data_root,
+    resource_path,
+    resource_root,
+)
 
 log = logging.getLogger(__name__)
 
@@ -102,6 +109,19 @@ def _is_blocked_path(resolved: Path) -> bool:
     return False
 
 
+def _protected_workdir_roots() -> List[Path]:
+    """Application, resource and account-data roots that must never be mounted."""
+    roots: List[Path] = []
+    for getter in (resource_root, data_root, content_data_root, account_data_root):
+        try:
+            root = Path(getter()).resolve(strict=False)
+        except Exception:
+            continue
+        if root not in roots:
+            roots.append(root)
+    return roots
+
+
 def validate_workdir(path_str: str) -> tuple[bool, str, Optional[Path]]:
     """校验工作目录路径。
 
@@ -138,6 +158,21 @@ def validate_workdir(path_str: str) -> tuple[bool, str, Optional[Path]]:
         return False, f"不允许挂载项目根目录：{candidate}", None
     except ValueError:
         pass
+
+    # 不允许挂载应用数据/账户目录及其上级目录（auth.db、secret_key 等）
+    for protected in _protected_workdir_roots():
+        if candidate == protected or protected.is_relative_to(candidate):
+            return False, f"安全限制：不允许挂载应用数据目录或其上级目录：{candidate}", None
+        if candidate.is_relative_to(protected):
+            return False, f"安全限制：不允许挂载应用数据目录内的路径：{candidate}", None
+
+    # 不允许挂载用户主目录及其上级目录
+    try:
+        home = Path.home().resolve(strict=False)
+    except (OSError, RuntimeError):
+        home = None
+    if home is not None and (candidate == home or home.is_relative_to(candidate)):
+        return False, "安全限制：不允许挂载用户主目录或其上级目录。", None
 
     return True, "", candidate
 

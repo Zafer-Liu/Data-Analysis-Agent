@@ -643,6 +643,13 @@ def save_session(sid: str):
 def load_session(sid: str):
     if _is_cloud():
         return jsonify({"error": "网页版对话应从当前浏览器恢复", "local_only": True}), 409
+    from .local_access import is_local_execution_allowed
+
+    if not is_local_execution_allowed():
+        return jsonify({
+            "error": "该操作仅允许在本机发起",
+            "code": "local_request_required",
+        }), 403
     filename = (request.json or {}).get("filename", "").strip()
     if not filename:
         return jsonify({"error": "未指定文件名"}), 400

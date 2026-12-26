@@ -129,6 +129,8 @@ python app.py
 
 直接运行源码无需云登录。其他安装方式见[安装说明](#install)，模型设置见 [LLM 配置](#llm-config)。
 
+默认运行 `python app.py` 仅监听 `127.0.0.1:5001`。如确需在网络上暴露（例如设置 `BAA_HOST=0.0.0.0`），local/desktop 模式下的非回环请求会被拒绝，除非设置 `BAA_LOCAL_TOKEN` 并通过 `Authorization: Bearer`、`X-BAA-Token` 请求头提供，或在浏览器中访问一次 `/local-auth?token=<token>` 换取 HttpOnly Cookie。Hooks、stdio MCP、工作区挂载与模型配置仍仅允许本机操作，除非同时设置 `BAA_ALLOW_REMOTE_EXEC=1`。未运行在托管云模式（`RAILWAY_PROJECT_ID` / `VERCEL`）的自托管容器同样需要该令牌。
+
 机器学习、深度学习、打包和测试的可选依赖统一放在 [`requirements/`](./requirements/README.md)。开发说明见[产品规格](./Information/PRODUCT.md)和[前端构建指南](./frontend/README.md)。
 
 ---

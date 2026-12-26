@@ -732,11 +732,16 @@ class LLMConfigManager:
             return False, "API Base URL 不能为空"
         if not model_name or not model_name.strip():
             return False, "Model ID 不能为空"
-        # 只改名时保留原凭据；切换到本地地址时不带入其他端点的密钥。
+        # 只改名时保留原凭据；切换到本地地址时不带入其他端点的密钥；
+        # 修改非本地 Base URL 时必须重新填写 API Key，避免把旧密钥带到新端点。
+        new_base_url = base_url.strip()
+        url_changed = new_base_url.rstrip("/") != (cfg.base_url or "").strip().rstrip("/")
         if api_key and api_key.strip():
             new_key = api_key.strip()
-        elif _is_local_base_url(base_url) and (base_url.strip() != cfg.base_url or not cfg.api_key):
+        elif _is_local_base_url(new_base_url) and (url_changed or not cfg.api_key):
             new_key = LOCAL_KEY_PLACEHOLDER
+        elif url_changed and (cfg.api_key or "").strip() != LOCAL_KEY_PLACEHOLDER:
+            return False, "修改 API Base URL 时必须重新填写 API Key"
         else:
             new_key = cfg.api_key
         input_price, output_price = (
@@ -896,10 +901,17 @@ class LLMConfigManager:
             else:
                 return {"success": False, "message": f"未找到 {provider} 的配置", "provider": provider}
         else:
-            # 有已保存配置：临时参数覆盖对应字段
-            effective_key   = api_key   or config.api_key
-            effective_url   = base_url  or config.base_url
-            effective_model = model     or config.model
+            # 有已保存配置：临时参数覆盖对应字段。
+            # 发往不同的 Base URL 时绝不携带已保存的 API Key。
+            requested_url = (base_url or "").strip()
+            saved_url = (config.base_url or "").strip()
+            url_changed = bool(requested_url) and requested_url.rstrip("/") != saved_url.rstrip("/")
+            saved_key = config.api_key or ""
+            if url_changed and saved_key.strip() != LOCAL_KEY_PLACEHOLDER:
+                saved_key = ""
+            effective_key   = api_key or saved_key
+            effective_url   = requested_url or config.base_url
+            effective_model = model or config.model
 
         if provider == "ollama":
             effective_url = _normalise_ollama_base_url(effective_url)
