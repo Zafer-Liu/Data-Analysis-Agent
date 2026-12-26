@@ -2,6 +2,17 @@
 
 All notable changes to Business Analytics Agent are documented in this file.
 
+## [1.8.0](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.7.2...v1.8.0) (2026-12-26)
+
+### Features
+
+* **agent:** add web/MCP table acquisition, query delivery export, and evaluation adapters ([25b2b2a](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/25b2b2a16a471e160b09c805a0765646fa8f12c2))
+* **ui:** redesign workspace with line-art eye branding, motion system, and structured tool cards ([00d4445](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/00d4445ff61d4054b9961212dee98f9cb8c59ebe))
+
+### Bug Fixes
+
+* **agent:** remove 16k tool-result truncation, isolate delegated timeouts, and sync model routing ([c78b7c1](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/c78b7c105626ff7e323453733a5794096436d36f))
+
 ## [1.7.2](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.7.1...v1.7.2) (2026-12-26)
 
 ### Bug Fixes
