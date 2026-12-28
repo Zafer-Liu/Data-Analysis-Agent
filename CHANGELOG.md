@@ -2,6 +2,12 @@
 
 All notable changes to Business Analytics Agent are documented in this file.
 
+## [1.8.1](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.8.0...v1.8.1) (2026-12-28)
+
+### Bug Fixes
+
+* **security:** block cross-tenant export downloads and preview-table SQL injection ([9d003fc](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/9d003fc5c1196d6a7839e499b64cb348066f3ef1))
+
 ## [1.8.0](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.7.2...v1.8.0) (2026-12-26)
 
 ### Features
