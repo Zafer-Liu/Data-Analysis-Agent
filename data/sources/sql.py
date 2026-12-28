@@ -568,6 +568,8 @@ class SQLDataSource(DataSource):
         # Analysis cache
         if table_name.startswith("[分析表] "):
             real = table_name[len("[分析表] "):]
+            if real not in self._cache_tables:
+                return {'name': table_name, 'columns': [], 'rows': [], 'total_rows': 0, 'error': 'unknown_table'}
             with self._duck_lock:
                 return _preview_table_dict(self._duck, real, table_name, max_rows)
 

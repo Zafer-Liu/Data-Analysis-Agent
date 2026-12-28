@@ -39,7 +39,13 @@ class ImportSlotStore:
 
     def acquire(self, owner_id):
         try:
-            lease = self.coordinator.reserve('legacy-import', str(owner_id), BudgetSpec())
+            # This facade only counts concurrent import slots; it does not
+            # reserve memory or disk. A default BudgetSpec would demand ~40 GB
+            # of free disk and reject imports on ordinary machines.
+            spec = BudgetSpec(max_input_bytes=1, max_output_bytes=1, temp_bytes=1,
+                              max_log_bytes=1, rss_bytes=1, duckdb_memory_bytes=1,
+                              batch_bytes=1, queue_batches=1, max_files=1)
+            lease = self.coordinator.reserve('legacy-import', str(owner_id), spec)
         except BudgetExceeded:
             return None
         if lease.snapshot()['controller'] != process_identity():

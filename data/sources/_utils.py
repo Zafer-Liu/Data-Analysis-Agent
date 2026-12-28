@@ -379,11 +379,14 @@ def _table_schema_str(conn: duckdb.DuckDBPyConnection, table: str, row_count: in
 def _preview_table_dict(conn: duckdb.DuckDBPyConnection, table: str,
                         display_name: str, max_rows: int) -> dict:
     """Fast preview fetch from a DuckDB connection — avoids pandas fillna/astype overhead."""
+    # Escape embedded double quotes so a caller-supplied identifier can never
+    # terminate the quoted table name and inject SQL.
+    quoted = '"' + str(table).replace('"', '""') + '"'
     try:
-        rel = conn.execute(f'SELECT * FROM "{table}" LIMIT {max_rows}')
+        rel = conn.execute(f'SELECT * FROM {quoted} LIMIT {int(max_rows)}')
         cols = [d[0] for d in rel.description]
         rows_raw = rel.fetchall()
-        total = conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+        total = conn.execute(f'SELECT COUNT(*) FROM {quoted}').fetchone()[0]
         rows = [["" if v is None else str(v) for v in row] for row in rows_raw]
         return {"name": display_name, "columns": cols, "rows": rows, "total_rows": total}
     except Exception as e:

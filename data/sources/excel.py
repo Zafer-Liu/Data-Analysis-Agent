@@ -529,4 +529,6 @@ class ExcelDataSource(DataSource):
         return result
 
     def get_preview_table(self, table_name: str, max_rows: int = 100) -> dict:
+        if table_name not in self.list_tables():
+            return {'name': table_name, 'columns': [], 'rows': [], 'total_rows': 0, 'error': 'unknown_table'}
         return _preview_table_dict(self._active_conn(), table_name, table_name, max_rows)

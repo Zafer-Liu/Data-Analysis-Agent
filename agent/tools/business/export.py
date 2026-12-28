@@ -46,10 +46,17 @@ class ExportToolsMixin:
         except Exception as e:
             log.warning("[export] workspace runtime unavailable: %s", e)
             pass
-        # 默认：统一运行数据根下的 outputs/exports
-        export_dir = str(content_data_path("outputs", "exports"))
-        os.makedirs(export_dir, exist_ok=True)
-        return export_dir
+        # 默认：统一运行数据根下的 outputs/exports；云模式下按用户隔离目录，
+        # 避免所有租户的导出落在同一个共享目录里。
+        from infrastructure.paths import is_cloud_managed_runtime
+        user_id = str(getattr(self, "_user_id", "") or "").strip()
+        if is_cloud_managed_runtime() and user_id:
+            from api.output import cloud_export_owner_dir
+            export_dir_path = cloud_export_owner_dir(user_id)
+        else:
+            export_dir_path = content_data_path("outputs", "exports")
+        os.makedirs(export_dir_path, exist_ok=True)
+        return str(export_dir_path)
 
     def _build_download_url(self, filename: str) -> str:
         """构建下载链接，带上 session_id 让路由能从 artifacts_dir 找文件。"""

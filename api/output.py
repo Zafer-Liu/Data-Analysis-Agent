@@ -4,9 +4,12 @@ A5 起：路由支持 ?sid=<session_id> 查询参数。
   - 带 sid：先查该 session 的 workspace artifacts_dir，找不到再查默认 outputs/exports
   - 不带 sid：只查默认 outputs/exports（向后兼容旧链接）
 """
+import hashlib
 import logging
 import os
 import re
+from pathlib import Path
+from urllib.parse import unquote
 from infrastructure.paths import content_data_path
 
 from flask import Blueprint, send_file, abort, request, jsonify, Response
@@ -19,12 +22,48 @@ bp = Blueprint("output", __name__)
 _EXPORT_DIR = str(content_data_path("outputs", "exports"))
 
 
-def _resolve_filepath(filename: str) -> str | None:
+def cloud_export_owner_dir(user_id: str) -> Path:
+    """Per-user export directory (hash of the user id) used in cloud mode.
+
+    Exports generated while no workspace is mounted land here instead of the
+    process-wide shared ``outputs/exports`` directory.
+    """
+    digest = hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:24]
+    return content_data_path("outputs", "exports", digest)
+
+
+def _unquote_path_filename(filename: str) -> str:
+    """Decode percent-encoding once; browsers encode non-ASCII download names."""
+    decoded = unquote(filename)
+    if re.search(r'[\\/\x00]', decoded) and not re.search(r'[\\/\x00]', filename):
+        # Encoded path separators ("..%2F") could still escape the directory.
+        return ""
+    return decoded
+
+
+def _session_export_names(sess) -> set[str]:
+    """Export link paths recorded on the caller's own session receipt."""
+    names: set[str] = set()
+    for item in getattr(sess, "recent_artifacts", []) or []:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "")
+        if not url.startswith("/api/export/"):
+            continue
+        raw = url[len("/api/export/"):].split("?", 1)[0].strip("/")
+        if raw:
+            names.add(raw)
+            names.add(unquote(raw))
+    return names
+
+
+def _resolve_filepath(filename: str, *, allow_default_dir: bool = True) -> str | None:
     """按优先级查找文件，返回存在的绝对路径或 None。
 
     查找顺序：
       1. session 的 workspace artifacts_dir（如有 sid 且已挂载）
-      2. 默认 outputs/exports/
+      2. 默认 outputs/exports/（仅 allow_default_dir=True 时；云模式只有
+         用户自己的导出子目录）
     """
     # 安全校验：禁止路径穿越
     if ".." in filename or re.search(r'[\\/\x00]', filename):
@@ -66,10 +105,49 @@ def _resolve_filepath(filename: str) -> str | None:
             log.warning("[output] workspace lookup failed for sid=%s: %s", sid, e)
 
     # 3. 查默认 outputs/exports/
-    default_path = os.path.join(_EXPORT_DIR, filename)
-    if os.path.isfile(default_path):
-        return default_path
+    if allow_default_dir:
+        default_path = os.path.join(_EXPORT_DIR, filename)
+        if os.path.isfile(default_path):
+            return default_path
 
+    return None
+
+
+def _resolve_cloud_export(sid: str, user_id: str, filename: str) -> str | None:
+    """Cloud-mode resolution: only files tied to the caller's own session/user."""
+    candidates = [filename]
+    decoded = _unquote_path_filename(filename)
+    if decoded:
+        candidates.append(decoded)
+    try:
+        from api.state import session_manager
+        sess = session_manager.get(sid)
+    except Exception as e:
+        log.warning("[output] session lookup failed for sid=%s: %s", sid, e)
+        sess = None
+
+    # 1/2. The caller's own session workspace artifacts (workspace_id is gated
+    # separately in download_export).
+    for name in candidates:
+        resolved = _resolve_filepath(name, allow_default_dir=False)
+        if resolved is not None:
+            return resolved
+
+    # 3. Shared fallback directory: never served in cloud mode. Only the
+    # caller's own per-user subdirectory, for names present on their receipt.
+    if user_id and sess is not None:
+        receipt_names = _session_export_names(sess)
+        owner_dir = cloud_export_owner_dir(user_id).resolve(strict=False)
+        for name in candidates:
+            if name not in receipt_names:
+                continue
+            try:
+                resolved = (owner_dir / name).resolve()
+                resolved.relative_to(owner_dir)
+            except (OSError, ValueError):
+                continue
+            if resolved.is_file():
+                return str(resolved)
     return None
 
 
@@ -83,10 +161,12 @@ def download_export(filename: str):
     """
     sid = (request.args.get("sid") or "").strip()
     from infrastructure.paths import is_cloud_managed_runtime
-    if is_cloud_managed_runtime():
+    cloud = is_cloud_managed_runtime()
+    owner_user_id = ""
+    if cloud:
         if not sid:
             abort(403)
-        allowed, _ = check_session_ownership(sid)
+        allowed, owner_user_id = check_session_ownership(sid)
         if not allowed:
             abort(403)
 
@@ -108,7 +188,10 @@ def download_export(filename: str):
             if requested_workspace not in allowed_workspaces:
                 abort(403)
 
-    filepath = _resolve_filepath(filename)
+    if cloud:
+        filepath = _resolve_cloud_export(sid, owner_user_id, filename)
+    else:
+        filepath = _resolve_filepath(filename)
     if filepath is None:
         # File expired, was cleaned, or the workspace/session no longer
         # resolves the artifact. Return a structured error so the front
@@ -119,7 +202,10 @@ def download_export(filename: str):
             "message": "该导出文件已过期或被清理，请重新生成。",
         }), 404
 
-    return send_file(filepath, as_attachment=True, download_name=filename)
+    response = send_file(filepath, as_attachment=True, download_name=filename)
+    if cloud:
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @bp.get("/api/output/query/<sid>/<artifact_id>")

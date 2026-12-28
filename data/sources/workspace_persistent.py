@@ -89,6 +89,17 @@ def _install_snapshot(owner, handle, *, old_tables=(), file_key='', file_hash=''
     return owner.transaction(install)
 
 
+def _import_budget(file_path):
+    """Budget proportional to the source file instead of the 40 GB Cap."""
+    from infrastructure.resource_budget import BudgetSpec
+    size = max(1, Path(file_path).stat().st_size)
+    return BudgetSpec(
+        max_input_bytes=max(16 << 20, size * 4),
+        max_output_bytes=max(16 << 20, size * 2),
+        temp_bytes=max(16 << 20, size * 2),
+    )
+
+
 def _workspace_import(ctx, runtime, file_path, table_name, file_key, file_hash, old_tables):
     from data.import_pipeline import import_file_source
     started = time.monotonic()
@@ -103,6 +114,7 @@ def _workspace_import(ctx, runtime, file_path, table_name, file_key, file_hash, 
         expected_snapshot = owner.call(prior)
     source = import_file_source(file_path, owner_id=catalog.owner_id, session_id=catalog.session_id,
                                workspace_id=catalog.workspace_id, options=options, catalog=catalog,
+                               budget=_import_budget(file_path),
                                progress=ctx.set_progress, cancel=ctx.is_canceled)
     try:
         if file_hash and source.manifest['source']['sha256'] != file_hash:
