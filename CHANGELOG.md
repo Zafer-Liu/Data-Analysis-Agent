@@ -2,6 +2,13 @@
 
 All notable changes to Business Analytics Agent are documented in this file.
 
+## [1.8.3](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.8.2...v1.8.3) (2026-12-29)
+
+### Bug Fixes
+
+* **data:** preserve DECIMAL types and support bare cross-source queries ([c7dd9d9](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/c7dd9d9ef57d205b7b45faeb7530033d5b4b1517)), closes [#89](https://github.com/Zafer-Liu/Data-Analysis-Agent/issues/89) [#88](https://github.com/Zafer-Liu/Data-Analysis-Agent/issues/88)
+* **security:** close cross-tenant gaps in hosted workspace tools, charts, dashboards and session ownership ([6db1249](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/6db1249cc60f120a466fb1067ad5ecce30e88b63))
+
 ## [1.8.2](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.8.1...v1.8.2) (2026-12-29)
 
 ### Bug Fixes
