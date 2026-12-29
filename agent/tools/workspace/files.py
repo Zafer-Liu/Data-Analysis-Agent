@@ -351,6 +351,22 @@ class WorkspaceToolService:
             if workspace_id is None else str(workspace_id or "")
         )
 
+    def _system_workspace(self):
+        """Per-account view of the shared system roots in hosted mode."""
+        from infrastructure.paths import is_cloud_managed_runtime
+        system = workspace_manager.system_workspace
+        if not is_cloud_managed_runtime():
+            return system
+        user_id = ""
+        try:
+            from data.session import SessionManager  # noqa: F401 (shared singleton)
+            from api.state import session_manager as _session_manager
+            sess = _session_manager.get(self.session_id)
+            user_id = str(getattr(sess, "owner_user_id", "") or "")
+        except Exception as exc:  # pragma: no cover - defensive, never widen access
+            log.debug("[files] session owner lookup failed: %s", exc)
+        return system.owner_view(user_id)
+
     def _file_state(self) -> WorkspaceFileState:
         return _state_for(self.workspace_id, self.session_id)
 
@@ -364,7 +380,7 @@ class WorkspaceToolService:
         return self._location(value, write=write)[0]
 
     def _location(self, value: str, *, write: bool = False) -> tuple[Path, str, Path]:
-        system = workspace_manager.system_workspace
+        system = self._system_workspace()
         virtual = system.parse_virtual_path(value)
         if virtual is not None:
             root_name, relative = virtual
@@ -392,7 +408,7 @@ class WorkspaceToolService:
             raise WorkspaceToolError(str(exc)) from exc
 
     def _display_path(self, path: Path) -> str:
-        system = workspace_manager.system_workspace
+        system = self._system_workspace()
         for name, policy in system.roots.items():
             try:
                 return system.virtual_name(name, path)
@@ -484,7 +500,7 @@ class WorkspaceToolService:
         # roots remain explicitly addressable as uploads, outputs, or mcp.
         if not str(path or "").strip():
             path = "." if self.workspace_id else "uploads"
-        system = workspace_manager.system_workspace
+        system = self._system_workspace()
         virtual = system.parse_virtual_path(path)
         if virtual is not None:
             root_name, relative = virtual
@@ -585,7 +601,7 @@ class WorkspaceToolService:
             raise WorkspaceToolError("search path is not a directory")
         max_results = max(1, min(int(max_results), MAX_SEARCH_LIMIT))
         results = []
-        system = workspace_manager.system_workspace
+        system = self._system_workspace()
         virtual = system.parse_virtual_path(path)
         if virtual is not None:
             root_name, _relative = virtual
@@ -757,7 +773,7 @@ class WorkspaceToolService:
             if temp is not None:
                 temp.unlink(missing_ok=True)
         if uri.startswith('workspace://outputs/'):
-            workspace_manager.system_workspace.invalidate('outputs')
+            self._system_workspace().invalidate('outputs')
 
     def read_delivery(self, uri: str) -> bytes:
         path = self._delivery_path(uri)
@@ -783,9 +799,9 @@ class WorkspaceToolService:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
         self._file_state().record(path)
-        virtual = workspace_manager.system_workspace.parse_virtual_path(file_path)
+        virtual = self._system_workspace().parse_virtual_path(file_path)
         if virtual is not None:
-            workspace_manager.system_workspace.invalidate(virtual[0])
+            self._system_workspace().invalidate(virtual[0])
         return {"path": self._display_path(path), "bytes": len(encoded)}
 
     def edit_file(self, file_path: str, old_string: str, new_string: str) -> dict:
@@ -803,9 +819,9 @@ class WorkspaceToolService:
         self._track_before_mutation(path)
         path.write_text(updated, encoding="utf-8")
         self._file_state().record(path)
-        virtual = workspace_manager.system_workspace.parse_virtual_path(file_path)
+        virtual = self._system_workspace().parse_virtual_path(file_path)
         if virtual is not None:
-            workspace_manager.system_workspace.invalidate(virtual[0])
+            self._system_workspace().invalidate(virtual[0])
         return {"path": self._display_path(path), "replacements": 1}
 
     def delete_file(self, file_path: str, *, confirm: bool = False) -> dict:
@@ -822,9 +838,9 @@ class WorkspaceToolService:
         self._track_before_mutation(path)
         path.unlink()
         self._file_state().forget(path)
-        virtual = workspace_manager.system_workspace.parse_virtual_path(file_path)
+        virtual = self._system_workspace().parse_virtual_path(file_path)
         if virtual is not None:
-            workspace_manager.system_workspace.invalidate(virtual[0])
+            self._system_workspace().invalidate(virtual[0])
         return {"path": display_path, "deleted": True, "bytes": size}
 
     def move_file(
@@ -850,7 +866,7 @@ class WorkspaceToolService:
         source_display = self._display_path(source)
         shutil.move(str(source), str(destination))
         self._file_state().move(source, destination)
-        system = workspace_manager.system_workspace
+        system = self._system_workspace()
         for raw_path in (source_path, destination_path):
             virtual = system.parse_virtual_path(raw_path)
             if virtual is not None:

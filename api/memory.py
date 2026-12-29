@@ -34,7 +34,12 @@ def _scope_context() -> tuple[str, str, dict[str, Any]]:
             or "local-default"
         ).strip()[:200]
     from data.workspace import workspace_manager
-    workspace_id = str(workspace_manager.workspace_id_for_session(sid) or "")
+    workspace_id = ""
+    if sid:
+        from .state import check_session_ownership
+        allowed, _ = check_session_ownership(sid)
+        if allowed:
+            workspace_id = str(workspace_manager.workspace_id_for_session(sid) or "")
     return user_id, workspace_id, body
 
 
@@ -72,6 +77,10 @@ def memory_notices():
 
     sid = str(request.args.get("session_id") or "").strip()[:200]
     if not sid:
+        return jsonify({"notices": []})
+    from .state import check_session_ownership
+    allowed, _ = check_session_ownership(sid)
+    if not allowed:
         return jsonify({"notices": []})
     return jsonify({"notices": pop_notices(sid)})
 

@@ -37,6 +37,20 @@ def _reserved_builtin_names() -> set[str]:
     return builtin_skill_names()
 
 
+def _owned_sid(sid: str) -> str:
+    """Return *sid* only when the caller may use it; empty otherwise.
+
+    Session-derived data (workspace and workflow skills) must never be read
+    for a session the authenticated account does not own.
+    """
+    sid = str(sid or "").strip()
+    if not sid:
+        return ""
+    from .state import check_session_ownership
+    allowed, _ = check_session_ownership(sid)
+    return sid if allowed else ""
+
+
 def _resolve_skill(name, sid=""):
     """Find a skill file path and its source by name."""
     loader = SkillLoader(user_id=_current_user_id())
@@ -75,7 +89,7 @@ def _build_skill_md(name, description, icon, allowed_tools, tags, prompt):
 def list_skills():
     """List all available skills (builtin + user + workspace)."""
     workspace_dir = None
-    sid = (request.args.get("sid") or "").strip()
+    sid = _owned_sid(request.args.get("sid") or "")
     mode = (request.args.get("mode") or "").strip().lower()
     if mode and mode not in {"business", "ml", "empirical"}:
         return jsonify({"ok": False, "error": "Unknown analysis mode."}), 400
@@ -103,7 +117,7 @@ def list_skills():
 @bp.get("/api/skills/<path:name>")
 def get_skill_detail(name):
     """Return skill metadata plus raw markdown content."""
-    sid = (request.args.get("sid") or "").strip()
+    sid = _owned_sid(request.args.get("sid") or "")
     if sid:
         from agent.workflows.skills import get_session_workflow_skill
         workflow_skill = get_session_workflow_skill(sid, name)

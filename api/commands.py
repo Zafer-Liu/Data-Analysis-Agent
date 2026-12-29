@@ -11,7 +11,7 @@ from agent.commands import (
     CommandAvailabilityContext, CommandLoader, CommandType,
     availability_provider,
 )
-from .state import config_manager, session_manager, require_session_ownership
+from .state import check_session_ownership, config_manager, session_manager, require_session_ownership
 
 bp = Blueprint("commands", __name__)
 log = logging.getLogger(__name__)
@@ -24,7 +24,12 @@ def _loader_for_session(sid: str = "") -> CommandLoader:
         runtime = workspace_manager.get(sid)
         if runtime:
             workspace_dir = runtime.workdir / ".baa" / "commands"
-    return CommandLoader(workspace_dir=workspace_dir)
+    from .auth import current_user, run_mode
+    user_id = ""
+    if run_mode() in {"cloud", "desktop"}:
+        auth_user = current_user() or {}
+        user_id = str(auth_user.get("id") or "")
+    return CommandLoader(workspace_dir=workspace_dir, user_id=user_id)
 
 
 def _availability_context(sid: str) -> CommandAvailabilityContext | None:
@@ -81,6 +86,12 @@ def _public_command(item, context) -> dict[str, object]:
 @bp.get("/api/commands")
 def list_commands():
     sid = (request.args.get("sid") or "").strip()
+    if sid:
+        # Never read another account's session/workspace state through the
+        # client-supplied sid.
+        allowed, _ = check_session_ownership(sid)
+        if not allowed:
+            sid = ""
     loader = _loader_for_session(sid)
     registry = loader.load()
     context = _availability_context(sid)

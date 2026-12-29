@@ -26,7 +26,8 @@ def _scope(sid):
         raise PermissionError("This session belongs to another user")
     session = session_manager.get_or_create(sid)
     if user_id and not getattr(session, "owner_user_id", ""):
-        session.owner_user_id = user_id
+        from data import session_owner_store
+        session_owner_store.claim_session(session, user_id)
     workspace_id = str(getattr(session, "workspace_id", "") or "")
     body = request.get_json(silent=True) if request.is_json else None
     supplied = body.get("workspace_id") if isinstance(body, dict) and "workspace_id" in body else request.args.get("workspace_id")

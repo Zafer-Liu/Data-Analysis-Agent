@@ -2542,7 +2542,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         try:
             runtime = self._workspace_runtime()
             result = {
-                "system_workspace": workspace_manager.system_status(),
+                "system_workspace": workspace_manager.system_status(user_id=getattr(self, "_user_id", "")),
                 "user_workspace": {"mounted": runtime is not None},
                 "usage": (
                     "When a user workspace is mounted, omit path (or use workspace://user) to search it first. "
@@ -2840,7 +2840,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         if command_name:
             command_def = active_command
             if command_def is None:
-                command_def = CommandLoader().load().get(command_name)
+                command_def = CommandLoader(user_id=getattr(self, "_user_id", "")).load().get(command_name)
             if command_def is None:
                 raise ValueError(f"unknown slash command: {command_name}")
             command_dispatch = CommandDispatcher(

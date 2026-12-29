@@ -17,6 +17,24 @@ log = logging.getLogger(__name__)
 DEFAULT_USER_DIR = Path(os.getenv("BAA_COMMANDS_DIR", "~/.baa/commands")).expanduser()
 
 
+def user_commands_dir(user_id: str) -> Path:
+    """Return the personal slash-command directory for *user_id*.
+
+    Hosted (cloud) mode gives each account its own hashed subdirectory so one
+    tenant cannot read another tenant's command definitions; local mode keeps
+    the single shared directory.
+    """
+    from infrastructure.paths import is_cloud_managed_runtime
+    base = Path(os.getenv("BAA_COMMANDS_DIR", "~/.baa/commands")).expanduser()
+    if not is_cloud_managed_runtime():
+        return base
+    import hashlib
+    uid = str(user_id or "").strip()
+    if not uid:
+        return base / "users" / "no-user"
+    return base / "users" / hashlib.sha256(uid.encode("utf-8")).hexdigest()[:24]
+
+
 @dataclass(frozen=True)
 class CommandDiagnostic:
     path: str
@@ -42,9 +60,13 @@ class CommandLoader:
         builtins: tuple[CommandDef, ...] | None = None,
         user_dir: Path | None = None,
         workspace_dir: Path | None = None,
+        user_id: str = "",
     ) -> None:
         self.builtins = builtins if builtins is not None else builtin_commands()
-        self.user_dir = user_dir if user_dir is not None else DEFAULT_USER_DIR
+        if user_dir is None:
+            from infrastructure.paths import is_cloud_managed_runtime
+            user_dir = user_commands_dir(user_id) if is_cloud_managed_runtime() else DEFAULT_USER_DIR
+        self.user_dir = user_dir
         self.workspace_dir = workspace_dir
         self._registry = CommandRegistry()
         self._diagnostics: list[CommandDiagnostic] = []

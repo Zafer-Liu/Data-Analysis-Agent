@@ -40,6 +40,12 @@ class SystemRootPolicy:
     skip_dirs: frozenset[str] = frozenset()
 
 
+def _user_scope_hash(user_id: str) -> str:
+    """Stable opaque directory name for a hosted account."""
+    import hashlib
+    return hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:24]
+
+
 class SystemWorkspace:
     """Virtual, policy-controlled view of selected project directories."""
 
@@ -52,21 +58,69 @@ class SystemWorkspace:
     ) -> None:
         project_root = project_root.resolve()
         self.project_root = project_root
-        writable_root = (data_root_path or project_root).resolve()
-        resources = (resource_root_path or project_root).resolve()
+        self._writable_root = (data_root_path or project_root).resolve()
+        self._resources = (resource_root_path or project_root).resolve()
         self.roots: dict[str, SystemRootPolicy] = {
-            "uploads": SystemRootPolicy("uploads", writable_root / "uploads"),
-            "outputs": SystemRootPolicy("outputs", writable_root / "outputs", writable=True),
+            "uploads": SystemRootPolicy("uploads", self._writable_root / "uploads"),
+            "outputs": SystemRootPolicy("outputs", self._writable_root / "outputs", writable=True),
             "mcp": SystemRootPolicy(
-                "mcp", resources / "MCP",
+                "mcp", self._resources / "MCP",
                 skip_dirs=frozenset({"dist", "build", "coverage"}),
             ),
         }
-        self._state_dir = writable_root / "outputs" / ".workspace"
+        self._state_dir = self._writable_root / "outputs" / ".workspace"
         self._index_path = self._state_dir / "system-index.json"
         self._lock = threading.RLock()
         self._last_refresh: dict[str, float] = {}
         self._index = self._load_index()
+        self._scoped_views: dict[str, "SystemWorkspace"] = {}
+
+    @classmethod
+    def for_user(cls, workspace: "SystemWorkspace", user_id: str) -> "SystemWorkspace":
+        """Return the per-account view of the shared system roots, or *workspace*.
+
+        In hosted (cloud) mode, ``uploads/`` and ``outputs/`` hold every
+        account's data, so each account sees only its own private sub-tree.
+        The shared ``mcp/`` root (read-only bundled definitions) stays common.
+        Local mode keeps the single shared view.
+        """
+        from infrastructure.paths import content_data_root, is_cloud_managed_runtime
+        if not is_cloud_managed_runtime():
+            return workspace
+        key = str(user_id or "").strip() or "no-user"
+        writable_root = content_data_root().resolve(strict=False)
+        cache_key = (key, str(writable_root))
+        with workspace._lock:
+            view = workspace._scoped_views.get(cache_key)
+            if view is not None:
+                return view
+        view = cls.__new__(cls)
+        view.project_root = workspace.project_root
+        view._writable_root = writable_root
+        view._resources = workspace._resources
+        digest = _user_scope_hash(key) if key != "no-user" else key
+        view.roots = {
+            "uploads": SystemRootPolicy(
+                "uploads", writable_root / "uploads" / digest, writable=False,
+            ),
+            "outputs": SystemRootPolicy(
+                "outputs", writable_root / "outputs" / digest, writable=True,
+            ),
+            "mcp": workspace.roots["mcp"],
+        }
+        view._state_dir = writable_root / "outputs" / digest / ".workspace"
+        view._index_path = view._state_dir / "system-index.json"
+        view._lock = threading.RLock()
+        view._last_refresh = {}
+        view._index = {"version": 1, "roots": {}}
+        view._scoped_views = {}
+        with workspace._lock:
+            workspace._scoped_views[cache_key] = view
+        return view
+
+    def owner_view(self, user_id: str) -> "SystemWorkspace":
+        """Per-account view for hosted mode; the shared view otherwise."""
+        return SystemWorkspace.for_user(self, user_id)
 
     def _load_index(self) -> dict:
         try:

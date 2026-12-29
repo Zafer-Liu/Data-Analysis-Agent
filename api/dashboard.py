@@ -45,6 +45,16 @@ def _save_dashboard(data: dict, dashboard_id: str) -> None:
         raise ValueError("cloud dashboard owner is required")
     os.makedirs(_DASHBOARD_DIR, exist_ok=True)
     path = _dashboard_path(dashboard_id)
+    if is_cloud_managed_runtime() and os.path.isfile(path):
+        # Never replace another account's dashboard that happens to share the
+        # same name+timestamp identifier.
+        try:
+            with open(path, encoding="utf-8") as f:
+                existing_owner = str(json.load(f).get("owner_uid") or "")
+        except (OSError, ValueError):
+            existing_owner = ""
+        if existing_owner != str(data.get("owner_uid") or ""):
+            raise FileExistsError(f"dashboard '{dashboard_id}' already exists")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
@@ -219,6 +229,18 @@ def build_dashboard_from_prefetched_widgets(
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     safe_name = re.sub(r'[^\w\-]', '_', name)
     dashboard_id = f"{safe_name}_{ts}"
+    # A second collision (another tenant or a repeat click in the same second)
+    # must never overwrite an existing dashboard file.
+    if os.path.exists(_dashboard_path(dashboard_id)):
+        dashboard_id = f"{dashboard_id}_{uuid.uuid4().hex[:6]}"
+
+    if not owner_uid:
+        from .state import session_manager
+
+        sess = session_manager.get(session_id)
+        owner_uid = str(getattr(sess, "owner_user_id", "") or "")
+    if is_cloud_managed_runtime() and not owner_uid:
+        raise ValueError("cloud dashboard owner is required")
 
     built_widgets = []
     for item in widget_inputs:
@@ -242,17 +264,11 @@ def build_dashboard_from_prefetched_widgets(
             chart_id, error = _render_widget_from_df(
                 chart_store, color_scheme, spec, df, error,
             )
+            if chart_id and owner_uid:
+                chart_store.set_owner(chart_id, owner_uid)
             base["chart_id"] = chart_id
             base["error"] = error
         built_widgets.append(base)
-
-    if not owner_uid:
-        from .state import session_manager
-
-        sess = session_manager.get(session_id)
-        owner_uid = str(getattr(sess, "owner_user_id", "") or "")
-    if is_cloud_managed_runtime() and not owner_uid:
-        raise ValueError("cloud dashboard owner is required")
 
     dashboard = {
         "_schema_version": _SCHEMA_VERSION,
@@ -418,6 +434,8 @@ def refresh_dashboard(dashboard_id: str):
             chart_id, error = _render_widget(
                 data_source, chart_store, color_scheme, widget, workspace_authorization,
             )
+            if chart_id:
+                chart_store.set_owner(chart_id, str(dashboard.get("owner_uid") or ""))
             widget["chart_id"] = chart_id
             widget["error"] = error
             widget_results.append({"id": widget["id"], "chart_id": chart_id, "error": error})
@@ -470,6 +488,8 @@ def refresh_widget(dashboard_id: str, widget_id: str):
         chart_id, error = _render_widget(
             data_source, chart_store, color_scheme, widget, workspace_authorization,
         )
+        if chart_id:
+            chart_store.set_owner(chart_id, str(dashboard.get("owner_uid") or ""))
         widget["chart_id"] = chart_id
         widget["error"] = error
         _save_dashboard(dashboard, dashboard_id)

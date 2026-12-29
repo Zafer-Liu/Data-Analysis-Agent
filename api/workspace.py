@@ -37,6 +37,34 @@ bp = Blueprint("workspace", __name__)
 _REGISTERABLE_SUFFIXES = {".csv", ".parquet", ".xlsx", ".xls"}
 
 
+def _caller_owned_sessions() -> list[str]:
+    """Session ids currently owned by the authenticated user (hosted mode)."""
+    from infrastructure.paths import is_cloud_managed_runtime
+    if not is_cloud_managed_runtime():
+        return []
+    from .auth import current_user
+
+    user = current_user()
+    if not user:
+        return []
+    uid = str(user["id"])
+    return [
+        sid for sid in list(getattr(session_manager, "_store", {}).keys())
+        if str(getattr(session_manager.get(sid), "owner_user_id", "") or "") == uid
+    ]
+
+
+def _caller_owns_workspace(workspace_id: str) -> bool:
+    """Hosted mode: a workspace is the caller's only if one of their sessions
+    is currently bound to it.  Local mode is single-user and unrestricted."""
+    from infrastructure.paths import is_cloud_managed_runtime
+    if not is_cloud_managed_runtime():
+        return True
+    return str(workspace_id or "") in workspace_manager.owned_workspace_ids(
+        _caller_owned_sessions()
+    )
+
+
 def _active_workspace_jobs(sess, workspace_id: str) -> list[dict]:
     if not workspace_id:
         return []
@@ -479,6 +507,10 @@ def list_workspaces(sid: str):
     if not session:
         return jsonify({"ok": False, "error": "会话不存在。"}), 404
     records = workspace_manager.list_known(sid)
+    from infrastructure.paths import is_cloud_managed_runtime
+    if is_cloud_managed_runtime():
+        own = workspace_manager.owned_workspace_ids(_caller_owned_sessions())
+        records = [record for record in records if record.get("workspace_id") in own]
     active_counts: dict[str, int] = {}
     runner = getattr(session, "_job_runner", None)
     if runner is not None:
@@ -525,6 +557,9 @@ def _bounded_directory_stats(path: Path, limit: int = 10_000) -> dict:
 
 
 def _removal_preview(sid: str, workspace_id: str) -> tuple[dict | None, int]:
+    if not _caller_owns_workspace(workspace_id):
+        return {"ok": False, "error": "工作目录不在发现列表中。",
+                "code": "workspace_not_found"}, 404
     records = workspace_manager.list_known(sid)
     record = next(
         (item for item in records if item.get("workspace_id") == workspace_id),
@@ -563,6 +598,12 @@ def _removal_preview(sid: str, workspace_id: str) -> tuple[dict | None, int]:
 
 
 def _storage_target_and_leases(sid: str, workspace_id: str):
+    if not _caller_owns_workspace(workspace_id):
+        return None, 0, {
+            "ok": False,
+            "error": "工作目录不在发现列表中。",
+            "code": "workspace_not_found",
+        }, 404
     # Active runtimes are authoritative even when the mount is intentionally
     # absent from user-facing recent-workspace discovery (internal/job mounts).
     runtime = workspace_manager.get_by_workspace(workspace_id)
@@ -709,6 +750,12 @@ def preview_workspace_switch(sid: str, workspace_id: str):
     session = session_manager.get(sid)
     if not session:
         return jsonify({"ok": False, "error": "会话不存在。"}), 404
+    if not _caller_owns_workspace(workspace_id):
+        return jsonify({
+            "ok": False,
+            "error": "目标工作目录已失效，请刷新列表后重试。",
+            "code": "workspace_identity_unavailable",
+        }), 409
     metadata = workspace_manager.metadata_store.find(workspace_id)
     if metadata is None:
         return jsonify({
@@ -756,6 +803,9 @@ def rename_workspace(sid: str, workspace_id: str):
     """Rename a Workspace display label without moving its directory."""
     if not session_manager.get(sid):
         return jsonify({"ok": False, "error": "会话不存在。"}), 404
+    if not _caller_owns_workspace(workspace_id):
+        return jsonify({"ok": False, "error": "工作目录不在发现列表中。",
+                        "code": "workspace_not_found"}), 404
     body = request.get_json(silent=True) or {}
     raw_name = str(body.get("name") or "")
     name = " ".join(raw_name.split())

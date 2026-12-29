@@ -503,9 +503,13 @@ class WorkspaceManager:
             resource_root_path=resource_root(),
         )
 
-    def system_status(self) -> dict:
-        """Return a bounded metadata summary for the logical system Workspace."""
-        return self.system_workspace.summary()
+    def system_status(self, *, user_id: str = "") -> dict:
+        """Return a bounded metadata summary for the logical system Workspace.
+
+        In hosted mode the summary is scoped to *user_id* so one account never
+        sees the file listing of another account's shared uploads/outputs.
+        """
+        return self.system_workspace.owner_view(user_id).summary()
 
     def mount(
         self,
@@ -775,6 +779,16 @@ class WorkspaceManager:
                 if runtime is not None:
                     record["effective_permission"] = runtime.permission
         return records
+
+    def owned_workspace_ids(self, session_ids) -> set[str]:
+        """Workspace identities currently bound to any of *session_ids*."""
+        with self._lock:
+            bound = {
+                self._session_bindings[sid]
+                for sid in session_ids
+                if sid in self._session_bindings
+            }
+        return {str(wid) for wid in bound if wid}
 
     def rename(self, workspace_id: str, name: str):
         """Rename Workspace display metadata and refresh any live Runtime."""

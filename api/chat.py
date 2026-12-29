@@ -393,6 +393,7 @@ def _resolve_activation(sess, payload: dict, *, allow_session_skill: bool = Fals
     elif command_name:
         loader = CommandLoader(
             workspace_dir=(workspace_root / ".baa" / "commands") if workspace_root else None,
+            user_id=str(getattr(sess, "owner_user_id", "") or ""),
         )
         command_def = loader.load().get(command_name)
         if command_def is None:
@@ -627,6 +628,9 @@ def new_session():
         if auth_user:
             owner_user_id = auth_user["id"]
     sess = session_manager.create(owner_user_id=owner_user_id)
+    if owner_user_id:
+        from data import session_owner_store
+        session_owner_store.claim(sess.session_id, owner_user_id)
     try:
         from agent.hooks.models import HookContext
         from data.hooks_store import load_engine
@@ -786,8 +790,24 @@ def clear_history(sid: str):
 
 # ── Chart serving ──────────────────────────────────────────────────────────
 
+def _chart_read_allowed(chart_id: str) -> bool:
+    """Hosted mode: only the owning account (or local mode) may read a chart."""
+    from infrastructure.paths import is_cloud_managed_runtime
+    if not is_cloud_managed_runtime():
+        return True
+    from .auth import current_user
+
+    user = current_user()
+    if not user:
+        return False
+    owner = chart_store.owner_of(chart_id)
+    return bool(owner) and owner == str(user["id"])
+
+
 @bp.get("/api/chart/<chart_id>")
 def serve_chart(chart_id: str):
+    if not _chart_read_allowed(chart_id):
+        return "Chart not found", 404
     html = chart_store.get(chart_id)
     if not html:
         log.warning("[chart] not found  chart_id=%s", chart_id)
@@ -834,6 +854,8 @@ def export_chart_png(chart_id: str):
     ?scale=1-3 控制倍率（默认 2）；?download=1 以附件下载。
     kaleido 未安装返回 501（可选依赖）；echarts/d3 图表返回 415。
     """
+    if not _chart_read_allowed(chart_id):
+        return jsonify({"error": "Chart not found", "code": "not_found"}), 404
     html = chart_store.get(chart_id)
     if not html:
         log.warning("[chart] png export not found  chart_id=%s", chart_id)
@@ -1024,7 +1046,13 @@ def chat_stream(sid: str):
                        sid, owner, user_id)
             return jsonify({"error": "无权访问此会话", "code": "forbidden"}), 403
         if not owner:
-            sess.owner_user_id = user_id
+            from data import session_owner_store
+            recorded = session_owner_store.owner_of(sid)
+            if recorded and recorded != user_id:
+                log.warning("[security] session ownership mismatch sid=%s owner=%s requester=%s",
+                            sid, recorded, user_id)
+                return jsonify({"error": "无权访问此会话", "code": "forbidden"}), 403
+            session_owner_store.claim_session(sess, recorded or user_id)
         # Railway owns the authoritative quota ledger.  Desktop-hosted model
         # calls are checked and charged by the cloud LLM gateway instead of
         # consulting the desktop's local SQLite copy.
@@ -1534,6 +1562,7 @@ def chat_stream(sid: str):
                 if etype == "chart_html":
                     cid = uuid.uuid4().hex
                     chart_store[cid] = event["html"]
+                    chart_store.set_owner(cid, getattr(sess, "owner_user_id", "") or "")
                     register_artifact(
                         chart_store.path_for(cid),
                         artifact_type="chart", session_id=sid, artifact_id=f"chart:{cid}",

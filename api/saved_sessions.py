@@ -495,7 +495,8 @@ def restore_local_session(sid: str):
         auth_user = current_user()
         if not auth_user:
             return jsonify({"error": "请先登录"}), 401
-        sess.owner_user_id = auth_user["id"]
+        from data import session_owner_store
+        session_owner_store.claim_session(sess, auth_user["id"])
 
     sess.close_sources()
     try:

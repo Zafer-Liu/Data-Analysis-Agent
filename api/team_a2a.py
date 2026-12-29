@@ -152,7 +152,8 @@ def _session_context(sid: str):
         if owner and owner != user_id:
             raise _AccessError("无权访问此会话", 403, "forbidden")
         if not owner:
-            sess.owner_user_id = user_id
+            from data import session_owner_store
+            session_owner_store.claim_session(sess, user_id)
     return sess, user_id, mode
 
 

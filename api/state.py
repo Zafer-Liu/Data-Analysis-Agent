@@ -18,11 +18,17 @@ from infrastructure.paths import content_data_path
 
 
 class _ChartStore:
-    """Write-through chart store — persists HTML to disk so charts survive restarts."""
+    """Write-through chart store — persists HTML to disk so charts survive restarts.
+
+    Each chart is owned by the account that generated it.  In hosted mode the
+    per-chart owner sidecar is what authorizes HTTP reads of ``/api/chart``;
+    charts without an owner record are not served to hosted clients.
+    """
 
     def __init__(self, store_dir: Path):
         self._dir = store_dir
         self._dir.mkdir(parents=True, exist_ok=True)
+        self._owners: dict[str, str] = {}
 
     def __setitem__(self, cid: str, html: str):
         (self._dir / f"{cid}.html").write_text(html, encoding="utf-8")
@@ -42,6 +48,31 @@ class _ChartStore:
     def get(self, cid: str, default=None):
         p = self._dir / f"{cid}.html"
         return p.read_text(encoding="utf-8") if p.exists() else default
+
+    # ── owner sidecar：{cid}.owner 记录图表所属账号（托管模式读取校验）────
+
+    def set_owner(self, cid: str, owner_user_id: str) -> None:
+        uid = str(owner_user_id or "").strip()
+        if not uid:
+            return
+        self._owners[str(cid)] = uid
+        try:
+            (self._dir / f"{cid}.owner").write_text(uid, encoding="utf-8")
+        except OSError as exc:
+            log.debug("[state] chart owner sidecar failed cid=%s: %s", cid, exc)
+
+    def owner_of(self, cid: str) -> str:
+        cid = str(cid or "")
+        uid = self._owners.get(cid)
+        if uid:
+            return uid
+        try:
+            uid = (self._dir / f"{cid}.owner").read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+        if uid:
+            self._owners[cid] = uid
+        return uid
 
     # ── spec 边车：{cid}.spec.json 记录可复现的生成参数 ────────────────────
     # 与 HTML 同目录同前缀。PNG 导出从这里取默认尺寸，图表迭代/审计从这里
@@ -98,6 +129,9 @@ def check_session_ownership(sid: str) -> tuple[bool, str]:
 
     In local / non-cloud mode all sessions are shared; returns (True, "").
     In cloud mode the session's owner_user_id must match the Flask session uid.
+    A session that is not in memory (evicted or on another worker) is checked
+    against the durable ownership ledger; an unknown session is denied rather
+    than trusted, because persisted sid-keyed data may still exist on disk.
 
     Callers that already have the ChatSession object should compare
     ``sess.owner_user_id`` directly rather than going through this helper.
@@ -112,17 +146,33 @@ def check_session_ownership(sid: str) -> tuple[bool, str]:
         return False, ""
     user_id = auth_user["id"]
 
+    from data import session_owner_store
+
     sess = session_manager.get(sid)
     if sess is None:
-        # Session doesn't exist yet — allowed (GET-based lazy creation)
-        return True, user_id
-    owner = getattr(sess, "owner_user_id", "")
+        recorded = session_owner_store.owner_of(sid)
+        if not recorded:
+            # Unknown session: deny rather than trust (persisted sid-keyed
+            # data may exist on disk even when the session is not in memory).
+            return False, user_id
+        return recorded == user_id, user_id
+    owner = str(getattr(sess, "owner_user_id", "") or "")
     if not owner:
-        # Legacy session created before isolation was added — adopt it
+        # A reloaded session object may have lost its in-memory owner; the
+        # ledger is authoritative. Only a session the ledger has never seen
+        # is adopted (legacy sessions created before isolation was added).
+        recorded = session_owner_store.owner_of(sid)
+        if recorded:
+            if recorded != user_id:
+                return False, user_id
+            sess.owner_user_id = recorded
+            return True, user_id
         sess.owner_user_id = user_id
+        session_owner_store.claim(sid, user_id)
         return True, user_id
     if owner != user_id:
         return False, user_id
+    session_owner_store.claim(sid, owner)
     return True, user_id
 
 

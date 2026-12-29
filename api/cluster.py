@@ -47,7 +47,8 @@ def _scope(payload, *, optional=False):
         raise ClusterError("cluster_permission_denied", "This session belongs to another owner")
     session = session_manager.get_or_create(sid)
     if user_id and not getattr(session, "owner_user_id", ""):
-        session.owner_user_id = user_id
+        from data import session_owner_store
+        session_owner_store.claim_session(session, user_id)
     workspace = scope_text(str(getattr(session, "workspace_id", "") or ""), "workspace_id")
     if "workspace_id" in payload and payload["workspace_id"] != workspace:
         raise ClusterError("cluster_permission_denied", "Workspace does not match the authorized session")
