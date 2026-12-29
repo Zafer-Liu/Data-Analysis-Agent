@@ -2570,6 +2570,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         runtime = self._workspace_runtime()
         loader = SkillLoader(
             workspace_dir=(runtime.workdir / ".baa" / "skills") if runtime else None,
+            user_id=getattr(self, "_user_id", ""),
         )
         skill = loader.load_all().get(name)
         if skill is not None:
@@ -2996,6 +2997,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                 _all_skills = list(SkillLoader(
                     workspace_dir=(_ws_runtime.workdir / ".baa" / "skills")
                     if _ws_runtime else None,
+                    user_id=getattr(self, "_user_id", ""),
                 ).load_all().values())
                 from agent.workflows.skills import session_workflow_skills
                 _workflow_skills = session_workflow_skills(self._session_id)

@@ -1,12 +1,12 @@
 """Public catalog for file-based analysis skills."""
 import logging
-import os
 import shutil
 from pathlib import Path
 
 from flask import Blueprint, jsonify, request
 
 from agent.skills import SkillLoader
+from agent.skills.loader import builtin_skill_names, user_skills_dir
 from agent.skills.parser import SkillError, parse_skill_file
 from agent.skills.models import SKILL_NAME_RE, normalize_skill_tags
 
@@ -15,16 +15,31 @@ log = logging.getLogger(__name__)
 bp = Blueprint("skills", __name__)
 
 
-def _user_skills_dir():
-    """Return the user-level skills directory, creating it if needed."""
-    d = Path(os.getenv("BAA_SKILLS_DIR", "~/.baa/skills")).expanduser()
+def _current_user_id() -> str:
+    """The authenticated account id in hosted mode; empty in local mode."""
+    from infrastructure.paths import is_cloud_managed_runtime
+    if not is_cloud_managed_runtime():
+        return ""
+    from .auth import current_user
+    auth_user = current_user()
+    return str(auth_user["id"]) if auth_user else ""
+
+
+def _user_skills_dir(user_id: str = ""):
+    """Return the personal-skills directory for *user_id*, creating it if needed."""
+    uid = user_id or _current_user_id()
+    d = user_skills_dir(uid)
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
+def _reserved_builtin_names() -> set[str]:
+    return builtin_skill_names()
+
+
 def _resolve_skill(name, sid=""):
     """Find a skill file path and its source by name."""
-    loader = SkillLoader()
+    loader = SkillLoader(user_id=_current_user_id())
     if sid:
         from data.workspace import workspace_manager
         runtime = workspace_manager.get(sid)
@@ -69,7 +84,7 @@ def list_skills():
         runtime = workspace_manager.get(sid)
         if runtime:
             workspace_dir = runtime.workdir / ".baa" / "skills"
-    loader = SkillLoader(workspace_dir=workspace_dir)
+    loader = SkillLoader(workspace_dir=workspace_dir, user_id=_current_user_id())
     loaded = loader.load_all()
     if sid:
         from agent.workflows.skills import session_workflow_skills
@@ -165,6 +180,9 @@ def create_skill():
     if len(prompt) > 50000:
         return jsonify({"ok": False, "error": "Prompt too long (max 50000)."}), 400
 
+    if name in _reserved_builtin_names():
+        return jsonify({"ok": False, "error": "Cannot override a builtin skill name."}), 409
+
     user_dir = _user_skills_dir()
     skill_dir = user_dir / name
     skill_file = skill_dir / "SKILL.md"
@@ -204,6 +222,8 @@ def update_skill(name):
 
     if not SKILL_NAME_RE.fullmatch(new_name):
         return jsonify({"ok": False, "error": "Invalid name format."}), 400
+    if new_name != name and new_name in _reserved_builtin_names():
+        return jsonify({"ok": False, "error": "Cannot override a builtin skill name."}), 409
     if not description:
         return jsonify({"ok": False, "error": "Description required."}), 400
     if not prompt:

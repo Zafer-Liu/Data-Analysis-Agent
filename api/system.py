@@ -838,7 +838,7 @@ def embed_rebuild():
             result = kb.rebuild_all_embeddings()
         finally:
             kb.close()
-        skills = [skill.to_public_dict() for skill in SkillLoader().load_all().values()]
+        skills = [skill.to_public_dict() for skill in SkillLoader(user_id=uid).load_all().values()]
         result.setdefault("document_chunks", result.get("rebuilt", 0))
         result.setdefault("structured_records", 0)
         result["skills"] = rebuild_skill_embeddings(skills)

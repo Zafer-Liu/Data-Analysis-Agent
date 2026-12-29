@@ -380,6 +380,7 @@ def _resolve_activation(sess, payload: dict, *, allow_session_skill: bool = Fals
     if skill_name:
         loader = SkillLoader(
             workspace_dir=(workspace_root / ".baa" / "skills") if workspace_root else None,
+            user_id=str(getattr(sess, "owner_user_id", "") or ""),
         )
         skill_def = loader.load_all().get(skill_name)
         if skill_def is None:
