@@ -2,6 +2,12 @@
 
 All notable changes to Business Analytics Agent are documented in this file.
 
+## [1.8.2](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.8.1...v1.8.2) (2026-12-29)
+
+### Bug Fixes
+
+* **security:** isolate personal skills per hosted account and protect builtin names ([650f184](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/650f1842c8a42c1220c5201b799cd254999fd058))
+
 ## [1.8.1](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.8.0...v1.8.1) (2026-12-28)
 
 ### Bug Fixes
