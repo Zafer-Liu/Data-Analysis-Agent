@@ -13,7 +13,7 @@ import pandas as pd
 from ._utils import (
     _clean_identifier, _dedup_columns, _detect_header_row,
     _list_tables, _new_conn, _preview_table_dict, _query, _register,
-    _table_schema_str, is_write_sql, snapshot_tables_to_memory,
+    _table_schema_str, is_write_sql, promote_numeric_columns, snapshot_tables_to_memory,
 )
 from .base import DataSource
 
@@ -22,16 +22,30 @@ log = logging.getLogger(__name__)
 
 def _register_exact(conn, table_name, frame):
     """Preserve cell-derived dates and numeric columns without value-range guesses."""
-    import pyarrow as pa
-    table = pa.Table.from_pandas(frame, preserve_index=False)
-    if table.nbytes > 64 << 20 or table.num_rows > 250000:
+    if len(frame) > 250000 or int(frame.memory_usage(index=True, deep=True).sum()) > 64 << 20:
         raise ValueError('Decoded workbook exceeds small Excel compatibility limit')
-    conn.register('_excel_exact', table)
     try:
-        quoted = '"' + str(table_name).replace('"', '""') + '"'
-        conn.execute(f'CREATE OR REPLACE TABLE {quoted} AS SELECT * FROM _excel_exact')
-    finally:
-        conn.unregister('_excel_exact')
+        import pyarrow as pa
+        table = pa.Table.from_pandas(frame, preserve_index=False)
+        if table.nbytes > 64 << 20 or table.num_rows > 250000:
+            raise ValueError('Decoded workbook exceeds small Excel compatibility limit')
+        conn.register('_excel_exact', table)
+        try:
+            quoted = '"' + str(table_name).replace('"', '""') + '"'
+            conn.execute(f'CREATE OR REPLACE TABLE {quoted} AS SELECT * FROM _excel_exact')
+        finally:
+            try:
+                conn.unregister('_excel_exact')
+            except Exception:
+                pass
+    except ValueError as exc:
+        if 'exceeds small Excel compatibility limit' in str(exc):
+            raise
+        log.warning("[ExcelDS] exact Arrow registration failed for %r (%s), falling back to _register", table_name, exc)
+        _register(conn, table_name, frame)
+    except Exception as exc:
+        log.warning("[ExcelDS] exact Arrow registration failed for %r (%s), falling back to _register", table_name, exc)
+        _register(conn, table_name, frame)
 
 # Files below this size keep the existing low-latency synchronous path.
 EXCEL_JOB_THRESHOLD_BYTES = int(os.environ.get("BAA_EXCEL_JOB_THRESHOLD", 5_000_000))
@@ -271,6 +285,8 @@ def _pivot_to_long(raw: pd.DataFrame) -> Optional[pd.DataFrame]:
         lambda v: bool(DATE_PAT2.search(v)) or v.replace('.', '').replace('-', '').isdigit()
     )
     df = df[mask].reset_index(drop=True)
+    if len(df.columns) > 1:
+        promote_numeric_columns(df, columns=list(df.columns[1:]))
 
     log.info(
         "[ExcelDS] wide-pivoted sheet: %d metric cols × %d period rows (header at row %d)",

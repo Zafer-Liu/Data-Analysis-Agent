@@ -9,7 +9,7 @@ import pandas as pd
 from ._utils import (
     _clean_identifier, _dedup_columns, _detect_header_row,
     _list_tables, _new_conn, _preview_table_dict, _query, _register,
-    _table_schema_str,
+    _table_schema_str, promote_numeric_columns,
 )
 from .base import DataSource
 
@@ -72,6 +72,7 @@ class GoogleSheetsDataSource(DataSource):
         df = df.dropna(how="all")
         if df.empty or len(df.columns) == 0:
             return None
+        promote_numeric_columns(df)
         log.info("[GSheets] sheet %r → %d rows", ws.title, len(df))
         return df
 

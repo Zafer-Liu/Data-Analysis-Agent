@@ -81,6 +81,8 @@ class MergedDataSource(DataSource):
 
         # 已注册的带前缀表名 → (src_index, bare_table_name)
         self._prefix_map: Dict[str, Tuple[int, str]] = {}
+        # 大小写不敏感查找：casefold 表名 → 规范化带前缀表名
+        self._prefix_lookup: Dict[str, str] = {}
         # 分析/派生表（写入合并连接）
         self._analysis_tables: List[str] = []
 
@@ -90,14 +92,49 @@ class MergedDataSource(DataSource):
 
     def _build(self) -> None:
         """Index metadata only. Materialize only tables a query actually uses."""
-        for index, source in enumerate(self._sources, 1):
+        self.refresh_catalog()
+
+    def _drop_registered_object(self, name: str) -> None:
+        quoted = '"' + str(name).replace('"', '""') + '"'
+        for stmt in (f"DROP VIEW IF EXISTS {quoted}", f"DROP TABLE IF EXISTS {quoted}"):
             try:
-                tables = source.list_tables()
-            except Exception as exc:
-                log.warning("[MergedDS] source catalog unavailable: %s", type(exc).__name__)
-                tables = []
-            for table in tables:
-                self._prefix_map[f"src{index}__{table}"] = (index, table)
+                self._conn.execute(stmt)
+            except Exception:
+                pass
+
+    def refresh_catalog(self) -> None:
+        """Synchronize the prefixed table index with current tables on each source."""
+        with self._lock:
+            new_map: Dict[str, Tuple[int, str]] = {}
+            new_lookup: Dict[str, str] = {}
+            for index, source in enumerate(self._sources, 1):
+                try:
+                    tables = source.list_tables()
+                except Exception as exc:
+                    log.warning("[MergedDS] source catalog unavailable: %s", type(exc).__name__)
+                    tables = []
+                for table in tables:
+                    prefixed = f"src{index}__{table}"
+                    new_map[prefixed] = (index, table)
+                    new_lookup[prefixed.casefold()] = prefixed
+            for old_prefixed in list(self._registered):
+                if old_prefixed not in new_map:
+                    self._registered.discard(old_prefixed)
+                    self._drop_registered_object(old_prefixed)
+            self._prefix_map = new_map
+            self._prefix_lookup = new_lookup
+
+    def invalidate_source_table(self, source, table_name: str) -> None:
+        """Drop a cached copy of one source table so the next query re-materializes it."""
+        with self._lock:
+            index = next((i for i, s in enumerate(self._sources, 1) if s is source), None)
+            if index is not None:
+                target_folded = f"src{index}__{table_name}".casefold()
+                for reg in list(self._registered):
+                    if reg.casefold() == target_folded:
+                        self._registered.discard(reg)
+                        self._drop_registered_object(reg)
+            self.refresh_catalog()
 
     def _prepare_query(self, sql: str) -> None:
         import sqlglot
@@ -108,11 +145,19 @@ class MergedDataSource(DataSource):
             raise ValueError("Expected a single SQL statement")
         parsed = statements[0]
         check_duckdb_table_access(parsed, exp)
+        cte_names = {cte.alias_or_name.casefold() for cte in parsed.find_all(exp.CTE)}
+        refreshed = False
         for table in parsed.find_all(exp.Table):
-            name = table.name
-            if name not in self._prefix_map or name in self._registered:
+            if not table.db and not table.catalog and table.name.casefold() in cte_names:
                 continue
-            index, bare = self._prefix_map[name]
+            folded = table.name.casefold()
+            if folded not in self._prefix_lookup and not refreshed and re.match(r"(?i)^src\d+__", table.name):
+                self.refresh_catalog()
+                refreshed = True
+            canonical = self._prefix_lookup.get(folded)
+            if canonical is None or canonical in self._registered:
+                continue
+            index, bare = self._prefix_map[canonical]
             source = self._sources[index - 1]
             handle = getattr(source, "handle", None)
             if handle is not None:
@@ -135,7 +180,7 @@ class MergedDataSource(DataSource):
                     paths.append(str(candidate))
                 if not paths:
                     raise ValueError("Dataset has no committed Parquet files for this table")
-                self._conn.read_parquet(paths).create_view(name, replace=True)
+                self._conn.read_parquet(paths).create_view(canonical, replace=True)
             else:
                 loaded = getattr(source, "_loaded", None)
                 if loaded is not None and bare not in loaded and bare not in getattr(source, "_cache_tables", set()):
@@ -149,8 +194,8 @@ class MergedDataSource(DataSource):
                     raise ValueError(error)
                 if len(frame) > 100_000 or int(frame.memory_usage(index=True, deep=True).sum()) > 64 * 1024 * 1024:
                     raise ValueError("budget_exceeded: create an immutable dataset before merging large sources")
-                _register(self._conn, name, frame)
-            self._registered.add(name)
+                _register(self._conn, canonical, frame)
+            self._registered.add(canonical)
 
     def get_capabilities(self) -> dict:
         return {"batch_reader": True, "large": True, "immutable": False,
@@ -180,6 +225,7 @@ class MergedDataSource(DataSource):
 
     def get_schema(self) -> str:
         """返回合并连接中所有带前缀表的 schema，按数据源分组展示。"""
+        self.refresh_catalog()
         parts: List[str] = []
 
         # 按数据源分组
@@ -223,7 +269,7 @@ class MergedDataSource(DataSource):
                     return pd.DataFrame(), "budget_exceeded: aggregate or materialize the merged result"
                 batches.append(batch)
             if batches:
-                return pa.Table.from_batches(batches).to_pandas(), ""
+                return pa.Table.from_batches(batches).to_pandas(types_mapper=pd.ArrowDtype), ""
             return pd.DataFrame(), ""
         except Exception as exc:
             return pd.DataFrame(), str(exc)
@@ -277,9 +323,11 @@ class MergedDataSource(DataSource):
 
     def list_tables(self) -> List[str]:
         """返回合并连接中所有可查询的表名（含前缀 + 分析表）。"""
+        self.refresh_catalog()
         return list(self._prefix_map.keys()) + list(self._analysis_tables)
 
     def get_preview(self) -> List[dict]:
+        self.refresh_catalog()
         result = []
         for prefixed, (index, bare) in sorted(self._prefix_map.items()):
             try:
@@ -291,18 +339,29 @@ class MergedDataSource(DataSource):
 
     def get_preview_table(self, table_name: str, max_rows: int = 100) -> dict:
         from .sources._utils import _preview_table_dict
-        if table_name not in self._prefix_map and table_name not in self._analysis_tables:
-            return {"name": table_name, "columns": [], "rows": [], "error": "Table is unavailable"}
-        quoted = '"' + table_name.replace('"', '""') + '"'
         with self._lock:
+            self.refresh_catalog()
+            canonical = self._prefix_lookup.get(table_name.casefold())
+            if canonical is None:
+                canonical = next(
+                    (name for name in self._analysis_tables if name.casefold() == table_name.casefold()),
+                    None,
+                )
+            if canonical is None:
+                return {"name": table_name, "columns": [], "rows": [], "error": "Table is unavailable"}
+            quoted = '"' + canonical.replace('"', '""') + '"'
             self._prepare_query(f"SELECT * FROM {quoted} LIMIT 0")
-            return _preview_table_dict(self._conn, table_name, table_name, min(100, max(1, max_rows)))
+            return _preview_table_dict(self._conn, canonical, table_name, min(100, max(1, max_rows)))
 
     # ── 辅助方法 ──────────────────────────────────────────────────────────────
 
     def has_table(self, prefixed_name: str) -> bool:
         """判断合并连接中是否存在某个带前缀的表。"""
-        return prefixed_name in self._prefix_map or prefixed_name in self._analysis_tables
+        self.refresh_catalog()
+        folded = prefixed_name.casefold()
+        return folded in self._prefix_lookup or any(
+            name.casefold() == folded for name in self._analysis_tables
+        )
 
     def src_count(self) -> int:
         return len(self._sources)

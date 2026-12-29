@@ -21,7 +21,8 @@ def fill_missing(
     -------
     (cleaned_df, markdown_summary)
     """
-    numeric_all = df.select_dtypes(include=[np.number]).columns.tolist()
+    from data.sources._utils import numeric_column_names, to_float_series
+    numeric_all = numeric_column_names(df)
     if columns:
         target = [c for c in columns if c in numeric_all]
     else:
@@ -34,15 +35,30 @@ def fill_missing(
     cleaned = df.copy()
 
     if method == "zero":
-        cleaned[target] = cleaned[target].fillna(0)
+        for col in target:
+            if cleaned[col].dtype == object or isinstance(cleaned[col].dtype, pd.ArrowDtype):
+                try:
+                    cleaned[col] = cleaned[col].fillna(0)
+                except Exception:
+                    cleaned[col] = to_float_series(cleaned[col]).fillna(0)
+            else:
+                cleaned[col] = cleaned[col].fillna(0)
         method_cn = "填 0"
     elif method == "mean":
         for col in target:
-            cleaned[col] = cleaned[col].fillna(cleaned[col].mean())
+            if cleaned[col].dtype == object or isinstance(cleaned[col].dtype, pd.ArrowDtype):
+                num = to_float_series(cleaned[col])
+                cleaned[col] = num.fillna(num.mean())
+            else:
+                cleaned[col] = cleaned[col].fillna(cleaned[col].mean())
         method_cn = "填均值"
     elif method == "median":
         for col in target:
-            cleaned[col] = cleaned[col].fillna(cleaned[col].median())
+            if cleaned[col].dtype == object or isinstance(cleaned[col].dtype, pd.ArrowDtype):
+                num = to_float_series(cleaned[col])
+                cleaned[col] = num.fillna(num.median())
+            else:
+                cleaned[col] = cleaned[col].fillna(cleaned[col].median())
         method_cn = "填中位数"
     else:
         return df.copy(), f"❌ 未知方法 '{method}'，支持：zero / mean / median"

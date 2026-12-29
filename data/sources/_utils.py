@@ -7,6 +7,7 @@ intentionally underscore-prefixed and not re-exported — concrete sources
 import them directly.
 """
 import datetime
+import decimal
 import logging
 import re
 from typing import List, Optional, Tuple
@@ -118,119 +119,305 @@ def _new_conn(database=":memory:", *, trusted_snapshot_paths=(), spill_directory
     return conn
 
 
+def _is_missing(v) -> bool:
+    if v is None or v is pd.NA or v is pd.NaT:
+        return True
+    if isinstance(v, (float, np.floating)):
+        return bool(np.isnan(v))
+    return False
+
+
 def _sanitize_df(df: pd.DataFrame) -> pd.DataFrame:
     """
     修复 DuckDB 无法自动 cast 的列类型，避免 "Failed to cast value: DOUBLE -> TIMESTAMP" 等错误。
 
     主要场景：
-    1. pandas 把 Excel 数值型日期序列号（如 44927.0）读成 float64，
-       但 DuckDB 试图将其 cast 为 TIMESTAMP 导致崩溃。
-    2. object 列混合了 datetime / Timestamp 值，DuckDB 同样可能出错。
-    3. pandas ExtensionArray 类型（Int64Dtype, StringDtype 等）偶发不兼容。
+    1. 保留 PyArrow / pandas 扩展类型（DECIMAL、可空整数/布尔、DATE 等），避免降级为 object/VARCHAR。
+    2. object 列混合了 datetime / Timestamp / date 值，DuckDB 同样可能出错。
     """
     df = df.copy()
     for col in df.columns:
         s = df[col]
         dtype = s.dtype
 
-        # ── 1. pandas nullable 整型 / 布尔 → 普通 numpy 类型 ──────────────
-        if hasattr(dtype, "numpy_dtype"):
-            try:
-                df[col] = s.astype(dtype.numpy_dtype)
-                s = df[col]
-                dtype = s.dtype
-            except Exception:
+        # ── 1. 保留 PyArrow / nullable / 分类 / 时区等扩展类型 ──────────────
+        if isinstance(dtype, pd.api.extensions.ExtensionDtype):
+            if (
+                isinstance(dtype, (pd.ArrowDtype, pd.StringDtype, pd.CategoricalDtype, pd.DatetimeTZDtype))
+                or pd.api.types.is_numeric_dtype(dtype)
+                or pd.api.types.is_bool_dtype(dtype)
+            ):
+                continue
+            if hasattr(dtype, "numpy_dtype"):
+                if not s.isna().any():
+                    try:
+                        df[col] = s.astype(dtype.numpy_dtype)
+                    except Exception:
+                        df[col] = s.astype(object)
+                else:
+                    df[col] = s.astype(object)
+            continue
+        elif hasattr(dtype, "numpy_dtype"):
+            if not s.isna().any():
+                try:
+                    df[col] = s.astype(dtype.numpy_dtype)
+                    s = df[col]
+                    dtype = s.dtype
+                except Exception:
+                    df[col] = s.astype(object)
+                    continue
+            else:
                 df[col] = s.astype(object)
                 continue
 
-        # ── 2. object 列：处理含有 datetime / Timestamp 的混合类型列 ──────────
+        # ── 2. object 列：处理含有 datetime / Timestamp / date 的列 ─────────
         if dtype == object:
-            non_null = s.dropna()
-            if len(non_null) == 0:
+            non_null = [v for v in s if not _is_missing(v)]
+            if not non_null:
                 continue
             has_dt = any(isinstance(v, (pd.Timestamp, datetime.datetime)) for v in non_null)
+            has_date = any(
+                isinstance(v, datetime.date) and not isinstance(v, datetime.datetime)
+                for v in non_null
+            )
             if has_dt:
-                all_dt = all(isinstance(v, (pd.Timestamp, datetime.datetime)) for v in non_null)
+                all_dt = all(isinstance(v, (pd.Timestamp, datetime.datetime, datetime.date)) for v in non_null)
                 if all_dt:
                     try:
                         df[col] = pd.to_datetime(s, errors="coerce")
                     except Exception:
-                        df[col] = s.apply(lambda v: v.isoformat() if hasattr(v, 'isoformat') else (str(v) if pd.notna(v) else None))
+                        df[col] = pd.Series(
+                            [
+                                None if _is_missing(v) else (v.isoformat() if hasattr(v, "isoformat") else str(v))
+                                for v in s
+                            ],
+                            index=s.index,
+                            dtype=object,
+                        )
                 else:
                     def _to_str(v):
-                        if v is None or (isinstance(v, float) and np.isnan(v)):
+                        if _is_missing(v):
                             return None
-                        if hasattr(v, 'strftime'):
-                            return v.strftime('%Y-%m-%d')
+                        if hasattr(v, "strftime"):
+                            return v.strftime("%Y-%m-%d")
                         return str(v)
-                    df[col] = s.apply(_to_str)
-            continue
-
-        # ── 3. float64 列：若值全在 Excel 日期序号范围内，转 datetime ──────────
-        if dtype == "float64":
-            non_null = s.dropna()
-            if len(non_null) == 0:
-                continue
-            looks_like_date = (
-                non_null.between(1, 2958465).all()
-                and (non_null == non_null.round()).all()
-            )
-            if looks_like_date:
-                try:
-                    df[col] = pd.to_datetime(
-                        non_null.astype(int), unit="D", origin="1899-12-30"
-                    ).reindex(s.index)
-                except Exception:
-                    pass
+                    df[col] = pd.Series([_to_str(v) for v in s], index=s.index, dtype=object)
+            elif has_date:
+                all_date = all(
+                    isinstance(v, datetime.date) and not isinstance(v, datetime.datetime)
+                    for v in non_null
+                )
+                if all_date:
+                    df[col] = pd.Series(
+                        [None if _is_missing(v) else v for v in s],
+                        index=s.index,
+                        dtype=object,
+                    )
+                else:
+                    def _to_date_str(v):
+                        if _is_missing(v):
+                            return None
+                        if hasattr(v, "strftime"):
+                            return v.strftime("%Y-%m-%d")
+                        return str(v)
+                    df[col] = pd.Series([_to_date_str(v) for v in s], index=s.index, dtype=object)
             continue
 
     return df
 
 
 def _coerce_problem_columns(df: pd.DataFrame) -> pd.DataFrame:
-    """将 object 列中含有空白字符的数字串统一转为纯字符串。
+    """将 object 列中非纯类型的字符串/混合列统一转为纯字符串，同时保留精确数值/布尔/日期/Decimal。
 
     DuckDB 在推断 schema 时，如果某列值形如 '11  002142  7.44'（数字+空格），
     会误判为 DOUBLE 并尝试 cast，导致 InvalidInputException。
-    通过提前将所有 object 列强制转为 str/None，让 DuckDB 将其识别为 VARCHAR。
+    通过提前将字符串或混合类型的 object 列强制转为 str/None，让 DuckDB 将其识别为 VARCHAR。
     """
     df = df.copy()
     for col in df.columns:
         if df[col].dtype != object:
             continue
-        non_null = df[col].dropna()
-        if len(non_null) == 0:
+        values = list(df[col])
+        non_null = [v for v in values if not _is_missing(v)]
+        if not non_null:
             continue
-        # 只转换"非 datetime"的 object 列（datetime 列已在 _sanitize_df 处理）
-        has_dt = any(isinstance(v, (pd.Timestamp, datetime.datetime)) for v in non_null)
-        if has_dt:
+        # 纯 datetime / date 列已在 _sanitize_df 处理
+        if all(isinstance(v, (pd.Timestamp, datetime.datetime, datetime.date)) for v in non_null):
             continue
-        df[col] = df[col].apply(
-            lambda v: None if (v is None or (isinstance(v, float) and np.isnan(v))) else str(v)
+        # 纯 bool 列（必须在 int 前判断，因为 isinstance(True, int) is True）
+        if all(isinstance(v, (bool, np.bool_)) for v in non_null):
+            df[col] = pd.Series(
+                [pd.NA if _is_missing(v) else bool(v) for v in values],
+                index=df.index,
+                dtype="boolean",
+            )
+            continue
+        # 纯 Decimal 列
+        if all(isinstance(v, decimal.Decimal) for v in non_null):
+            if all(v.is_finite() for v in non_null):
+                df[col] = pd.Series(
+                    [None if _is_missing(v) else v for v in values],
+                    index=df.index,
+                    dtype=object,
+                )
+            else:
+                df[col] = pd.Series(
+                    [np.nan if _is_missing(v) else float(v) for v in values],
+                    index=df.index,
+                    dtype="float64",
+                )
+            continue
+        # 纯数值列（int / float / Decimal 混合）
+        if all(
+            isinstance(v, (int, float, np.integer, np.floating, decimal.Decimal))
+            and not isinstance(v, (bool, np.bool_))
+            for v in non_null
+        ):
+            if all(isinstance(v, (int, np.integer)) for v in non_null) and all(
+                -(2**63) <= int(v) < 2**63 for v in non_null
+            ):
+                df[col] = pd.Series(
+                    [pd.NA if _is_missing(v) else int(v) for v in values],
+                    index=df.index,
+                    dtype="Int64",
+                )
+            else:
+                df[col] = pd.Series(
+                    [np.nan if _is_missing(v) else float(v) for v in values],
+                    index=df.index,
+                    dtype="float64",
+                )
+            continue
+        # 其余 object 列（纯字符串含空格数字串、混合类型、dict/list 等）统一转为 str/None
+        df[col] = pd.Series(
+            [None if _is_missing(v) else str(v) for v in values],
+            index=df.index,
+            dtype=object,
         )
     return df
 
 
+def numeric_column_names(df: pd.DataFrame) -> List[str]:
+    """Return numeric column names including Arrow DECIMAL and object(Decimal) columns."""
+    result: List[str] = []
+    for col in df.columns:
+        s = df[col]
+        dtype = s.dtype
+        if pd.api.types.is_bool_dtype(dtype):
+            continue
+        if pd.api.types.is_numeric_dtype(dtype):
+            result.append(col)
+            continue
+        if dtype == object:
+            non_null = [v for v in s if not _is_missing(v)]
+            if non_null and all(
+                isinstance(v, (decimal.Decimal, int, float, np.integer, np.floating))
+                and not isinstance(v, (bool, np.bool_))
+                for v in non_null
+            ):
+                result.append(col)
+    return result
+
+
+def to_float_series(series: pd.Series) -> pd.Series:
+    """Convert numeric / Arrow DECIMAL / object(Decimal) series to float64 preserving nulls.
+
+    Pandas 3.0's ``pd.to_numeric`` drops nulls inside ``decimal128[pyarrow]``
+    and raises a length mismatch error.
+    """
+    dtype = series.dtype
+    if isinstance(dtype, pd.ArrowDtype):
+        try:
+            import pyarrow as pa
+            if pa.types.is_decimal(dtype.pyarrow_dtype):
+                return series.astype("float64")
+        except Exception:
+            pass
+    if dtype == object:
+        vals = [
+            np.nan if _is_missing(v) else float(v)
+            if isinstance(v, (decimal.Decimal, int, float, np.integer, np.floating))
+            and not isinstance(v, (bool, np.bool_))
+            else np.nan
+            for v in series
+        ]
+        return pd.Series(vals, index=series.index, dtype="float64", name=series.name)
+    return pd.to_numeric(series, errors="coerce")
+
+
+def promote_numeric_columns(
+    df: pd.DataFrame, columns: Optional[List[str]] = None
+) -> pd.DataFrame:
+    """Promote text columns whose non-empty values are all numeric, preserving leading-zero IDs."""
+    targets = list(columns) if columns is not None else list(df.columns)
+    for col in targets:
+        if col not in df.columns:
+            continue
+        if pd.api.types.is_numeric_dtype(df[col]) or pd.api.types.is_bool_dtype(df[col]):
+            continue
+        raw = df[col].dropna().astype(str).str.strip()
+        non_empty = raw[raw.ne("")]
+        if non_empty.empty:
+            continue
+        # Preserve leading-zero identifiers such as '00123' or '0105'.
+        if non_empty.str.fullmatch(r"[+-]?0\d+").any():
+            continue
+        cleaned = non_empty.str.replace(r"^([+-]?0),(\d+)$", r"\1.\2", regex=True)
+        grouped = cleaned.str.fullmatch(r"[+-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?")
+        cleaned = cleaned.where(~grouped, cleaned.str.replace(",", "", regex=False))
+        numbers = pd.to_numeric(cleaned, errors="coerce")
+        if numbers.notna().all():
+            df[col] = numbers.reindex(df.index)
+    return df
+
+
+def _register_frame(conn: duckdb.DuckDBPyConnection, view_name: str, frame: pd.DataFrame) -> None:
+    try:
+        import pyarrow as pa
+    except ImportError:
+        conn.register(view_name, frame)
+        return
+    arrow_table = pa.Table.from_pandas(frame, preserve_index=False)
+    conn.register(view_name, arrow_table)
+
+
+def _is_decimal_series(s: pd.Series) -> bool:
+    if isinstance(s.dtype, pd.ArrowDtype):
+        try:
+            import pyarrow as pa
+            if pa.types.is_decimal(s.dtype.pyarrow_dtype):
+                return True
+        except Exception:
+            pass
+    if s.dtype == object:
+        non_null = [v for v in s if not _is_missing(v)]
+        if non_null and all(isinstance(v, decimal.Decimal) for v in non_null):
+            return True
+    return False
+
+
 def _register(conn: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame):
     """Zero-copy register a DataFrame as a DuckDB table (no INSERT at all)."""
+    quoted = '"' + str(table).replace('"', '""') + '"'
     df = _sanitize_df(df)
-    # 将所有 object 列强制转为 str/None，防止 DuckDB 把含空格的数字串
-    # 误判为 DOUBLE 并尝试 cast，导致 InvalidInputException。
+    # 仅将非纯类型的 object 列转为 str/None，防止 DuckDB 把含空格的数字串
+    # 误判为 DOUBLE 并尝试 cast，同时保留 DECIMAL/DATE/数值/布尔类型。
     df = _coerce_problem_columns(df)
-    conn.register("_tmp_reg_", df)
     try:
-        conn.execute(f'CREATE OR REPLACE TABLE "{table}" AS SELECT * FROM _tmp_reg_')
+        _register_frame(conn, "_tmp_reg_", df)
+        conn.execute(f"CREATE OR REPLACE TABLE {quoted} AS SELECT * FROM _tmp_reg_")
     except Exception as exc:
-        # 兜底：若仍然失败（如非 object 列的 cast 问题），逐列探测并修复后重试。
+        # 兜底：若仍然失败（如 >38 位 Decimal256 或其他 cast 问题），逐列探测并修复后重试。
         log.warning("[_register] table=%r cast failed (%s), probing columns for bad types…", table, exc)
-        conn.unregister("_tmp_reg_")
+        try:
+            conn.unregister("_tmp_reg_")
+        except Exception:
+            pass
         df = df.copy()
         for col in df.columns:
-            if df[col].dtype == object:
-                continue  # 已由 _coerce_problem_columns 处理
             tmp_df = df[[col]].copy()
             try:
-                conn.register("_probe_", tmp_df)
+                _register_frame(conn, "_probe_", tmp_df)
                 conn.execute('CREATE OR REPLACE TABLE "_probe_tbl_" AS SELECT * FROM _probe_')
                 conn.execute('DROP TABLE IF EXISTS "_probe_tbl_"')
                 conn.unregister("_probe_")
@@ -239,12 +426,35 @@ def _register(conn: duckdb.DuckDBPyConnection, table: str, df: pd.DataFrame):
                     conn.unregister("_probe_")
                 except Exception:
                     pass
-                log.warning("[_register] column %r dtype=%s cannot cast, coercing to VARCHAR", col, df[col].dtype)
-                df[col] = df[col].apply(
-                    lambda v: None if (v is None or (isinstance(v, float) and np.isnan(v))) else str(v)
-                )
-        conn.register("_tmp_reg_", df)
-        conn.execute(f'CREATE OR REPLACE TABLE "{table}" AS SELECT * FROM _tmp_reg_')
+                repaired = False
+                if _is_decimal_series(df[col]):
+                    float_series = pd.Series(
+                        [np.nan if _is_missing(v) else float(v) for v in df[col]],
+                        index=df.index,
+                        dtype="float64",
+                    )
+                    try:
+                        _register_frame(conn, "_probe_", pd.DataFrame({col: float_series}))
+                        conn.execute('CREATE OR REPLACE TABLE "_probe_tbl_" AS SELECT * FROM _probe_')
+                        conn.execute('DROP TABLE IF EXISTS "_probe_tbl_"')
+                        conn.unregister("_probe_")
+                        df[col] = float_series
+                        repaired = True
+                        log.warning("[_register] decimal column %r dtype=%s unsupported by DuckDB, downgraded to DOUBLE", col, tmp_df[col].dtype)
+                    except Exception:
+                        try:
+                            conn.unregister("_probe_")
+                        except Exception:
+                            pass
+                if not repaired:
+                    log.warning("[_register] column %r dtype=%s cannot cast, coercing to VARCHAR", col, df[col].dtype)
+                    df[col] = pd.Series(
+                        [None if _is_missing(v) else str(v) for v in df[col]],
+                        index=df.index,
+                        dtype=object,
+                    )
+        _register_frame(conn, "_tmp_reg_", df)
+        conn.execute(f"CREATE OR REPLACE TABLE {quoted} AS SELECT * FROM _tmp_reg_")
     finally:
         try:
             conn.unregister("_tmp_reg_")

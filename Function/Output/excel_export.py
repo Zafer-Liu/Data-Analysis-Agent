@@ -36,7 +36,8 @@ def prefetch_excel_frames(datasource, tables: List[str]) -> List[tuple]:
     frames: List[tuple] = []
     for table in tables:
         try:
-            df, err = datasource.execute_query(f'SELECT * FROM "{table}"')
+            quoted = '"' + str(table).replace('"', '""') + '"'
+            df, err = datasource.execute_query(f"SELECT * FROM {quoted}")
             if err or df is None or df.empty:
                 continue
             frames.append((table, df))

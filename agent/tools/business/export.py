@@ -101,7 +101,7 @@ class ExportToolsMixin:
         filepath = os.path.join(export_dir, safe_name)
 
         try:
-            _, skipped = export_to_excel(self.data_source, tables, filepath)
+            _, skipped = export_to_excel(self._routed_datasource(), tables, filepath)
         except Exception as exc:
             log.warning("[export] excel export failed: %s", exc)
             return f"❌ 导出失败：{exc}"
@@ -140,7 +140,7 @@ class ExportToolsMixin:
         # Prefetch on the request thread.
         from Function.Output.excel_export import prefetch_excel_frames
         try:
-            frames = prefetch_excel_frames(self.data_source, tables)
+            frames = prefetch_excel_frames(self._routed_datasource(), tables)
         except Exception as exc:
             log.warning("[export] excel prefetch failed: %s", exc)
             return f"❌ 导出失败：{exc}"
@@ -251,9 +251,23 @@ class ExportToolsMixin:
         # Pre-check named tables against the data source so missing names surface
         # before the export job runs (otherwise absent tables are silently
         # skipped in excel_export and the user only learns when the file is empty).
-        if table_list not in (["*"], ["all"]) and self.data_source is not None:
-            available = set(self._discover_all_tables())
-            missing = [t for t in table_list if t not in available]
+        if table_list not in (["*"], ["all"]) and (
+            self.data_source is not None or getattr(self, "_all_sources", None)
+        ):
+            available = {t.casefold() for t in self._discover_all_tables()}
+            for idx, src in enumerate(getattr(self, "_all_sources", None) or [], start=1):
+                if src is None:
+                    continue
+                try:
+                    for t in src.list_tables():
+                        available.add(str(t).casefold())
+                        available.add(f"src{idx}__{t}".casefold())
+                except Exception:
+                    pass
+            merged = getattr(self, "_merged_source", None)
+            for t in getattr(merged, "analysis_table_names", ()) or ():
+                available.add(str(t).casefold())
+            missing = [t for t in table_list if str(t).casefold() not in available]
             if missing:
                 markdown += f"**⚠️ 不存在的表：** {', '.join(missing)}\n"
         return {"tables": table_list, "filename": filename, "summary": summary, "markdown": markdown}
@@ -798,7 +812,7 @@ class ExportToolsMixin:
         try:
             from api.dashboard import build_dashboard
             data = build_dashboard(
-                self.data_source,
+                self._routed_datasource(),
                 self._chart_store,
                 session_id=self._session_id,
                 workspace_id=self._workspace_id,
@@ -847,7 +861,7 @@ class ExportToolsMixin:
                 prefetch_dashboard_widget_data,
             )
             widget_inputs = prefetch_dashboard_widget_data(
-                self.data_source,
+                self._routed_datasource(),
                 widgets,
                 self._workspace_path_authorization(),
             )

@@ -4930,7 +4930,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                     "the data schema and call propose_dashboard_outline "
                                     "again with a complete widgets list."
                                 )
-                            elif self.data_source is None:
+                            elif not (getattr(self, "_all_sources", None) or self.data_source):
                                 result = self._tool_propose_dashboard_outline(
                                     name=args.get("name", "数据看板"),
                                     widgets=_dash_widgets,
@@ -4973,7 +4973,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                         f"SELECT * FROM ({_wsql}) AS __val__ LIMIT 1"
                                     )
                                     try:
-                                        _df, _err = self.data_source.execute_query(_test_sql)
+                                        _rsrc, _df, _err = self._execute_routed_query(_test_sql)
                                     except Exception as _exc:
                                         _err = str(_exc)
                                     if _err:

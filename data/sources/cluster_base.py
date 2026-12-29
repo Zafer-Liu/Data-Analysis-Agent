@@ -585,7 +585,9 @@ class ClusterDataSource(DataSource):
             import pyarrow as pa
             query = self.submit_query(sql)
             batches = list(self.fetch_batches(query["query_id"]))
-            return pa.Table.from_batches(batches).to_pandas(), ""
+            if batches:
+                return pa.Table.from_batches(batches).to_pandas(types_mapper=pd.ArrowDtype), ""
+            return pd.DataFrame(), ""
         except ClusterError as exc:
             return pd.DataFrame(), f"{exc.code}: {exc}"
 

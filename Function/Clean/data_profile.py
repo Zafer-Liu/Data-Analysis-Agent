@@ -57,7 +57,9 @@ def profile(
         df = df[[c for c in columns if c in df.columns]]
 
     n_rows, n_cols = len(df), len(df.columns)
-    numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+    from data.sources._utils import numeric_column_names, to_float_series
+    numeric_cols = numeric_column_names(df)
+    numeric_series = {col: to_float_series(df[col]) for col in numeric_cols}
     missing = df.isnull().sum()
     missing_pct = (missing / n_rows * 100).round(2) if n_rows > 0 else missing * 0
     pseudo_missing = {col: _pseudo_null_count(df[col]) for col in df.columns}
@@ -65,7 +67,7 @@ def profile(
     # Zero values in numeric columns are a distinct quality signal: they may be
     # real zeros or silently-failed readings. Profiling reports them separately
     # so "0.0% missing" columns cannot masquerade as complete.
-    zero_counts = {col: int((df[col] == 0).sum()) for col in numeric_cols}
+    zero_counts = {col: int((numeric_series[col] == 0).sum()) for col in numeric_cols}
     zero_cols = [col for col in numeric_cols if zero_counts[col] > 0]
     date_parse_rates = {
         col: _date_parse_rate(df[col])
@@ -160,7 +162,7 @@ def profile(
             "|------|------|--------|--------|----------|--------|----------|--------|",
         ]
         for col in numeric_cols:
-            s = df[col].dropna()
+            s = numeric_series[col].dropna()
             if len(s) == 0:
                 lines.append(f"| {col} | — | — | — | — | — | — | — |")
                 continue
@@ -200,7 +202,7 @@ def profile(
             ]
             for i, col in enumerate(plot_cols):
                 r, c = divmod(i, ncols)
-                s = df[col].dropna()
+                s = numeric_series[col].dropna()
                 fig.add_trace(
                     go.Histogram(
                         x=s,

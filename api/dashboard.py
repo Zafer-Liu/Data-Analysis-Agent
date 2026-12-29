@@ -194,6 +194,31 @@ def prefetch_dashboard_widget_data(
 
 # ── Page route ────────────────────────────────────────────────────────────────
 
+def _session_dashboard_source(sess):
+    """Return a queryable source for dashboard creation/refresh supporting multiple sources."""
+    active_fn = getattr(sess, "_active_entries", None)
+    active = active_fn() if callable(active_fn) else []
+    sources = [e["source"] for e in active if e.get("source") is not None]
+    if len(sources) <= 1:
+        return getattr(sess, "data_source", None) or (sources[0] if sources else None)
+    from agent.tools.business.data import DataToolsMixin, _RoutedDataSourceAdapter
+
+    class _SessionRouter(DataToolsMixin):
+        def __init__(self, srcs, merged_src):
+            self._all_sources = srcs
+            self.data_source = srcs[0]
+            self._merged_source = merged_src
+            self._ontology_sources = []
+            self._tt = lambda _zh, en: en
+
+        def _semantic_query_error(self) -> str:
+            return ""
+
+    merged = sess.get_merged_source() if callable(getattr(sess, "get_merged_source", None)) else None
+    router = _SessionRouter(sources, merged)
+    return _RoutedDataSourceAdapter(router._execute_routed_query)
+
+
 @bp.get("/dashboard/<dashboard_id>")
 def dashboard_page(dashboard_id: str):
     _load_dashboard(dashboard_id)
@@ -299,7 +324,7 @@ def create_dashboard():
     sess = session_manager.get(sid)
     if sess is None:
         return jsonify({"error": "Session not found"}), 404
-    data_source = sess.data_source
+    data_source = _session_dashboard_source(sess)
     from data.workspace import workspace_manager
     current_workspace_id = workspace_manager.workspace_id_for_session(sid) or ""
     requested_workspace_id = str(body.get("workspace_id") or "")
@@ -409,7 +434,7 @@ def refresh_dashboard(dashboard_id: str):
     if not sess:
         return jsonify({"error": "Session not found — please open the dashboard from an active chat session"}), 404
 
-    data_source = sess.data_source
+    data_source = _session_dashboard_source(sess)
     if not data_source:
         return jsonify({"error": "No data source connected in the session. Upload data first."}), 400
 
@@ -462,7 +487,7 @@ def refresh_widget(dashboard_id: str, widget_id: str):
     if not sess:
         return jsonify({"error": "Session not found"}), 404
 
-    data_source = sess.data_source
+    data_source = _session_dashboard_source(sess)
     if not data_source:
         return jsonify({"error": "No data source connected"}), 400
 

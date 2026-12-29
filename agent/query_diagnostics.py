@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from copy import deepcopy
+from decimal import Decimal
 from numbers import Real
 from typing import Any
 
@@ -16,6 +17,36 @@ _KIND_NAMES = {
 }
 
 
+def _column_kind(dtype) -> str:
+    import pandas as pd
+
+    if pd.api.types.is_bool_dtype(dtype):
+        return "boolean"
+    if pd.api.types.is_integer_dtype(dtype):
+        return "integer"
+    if pd.api.types.is_float_dtype(dtype):
+        return "number"
+    if isinstance(dtype, pd.ArrowDtype):
+        import pyarrow as pa
+
+        pa_type = dtype.pyarrow_dtype
+        if pa.types.is_decimal(pa_type):
+            return "number"
+        if pa.types.is_date(pa_type) or pa.types.is_timestamp(pa_type):
+            return "datetime"
+        if pa.types.is_duration(pa_type):
+            return "duration"
+        if pa.types.is_string(pa_type) or pa.types.is_large_string(pa_type):
+            return "text"
+        if pa.types.is_binary(pa_type) or pa.types.is_large_binary(pa_type) or pa.types.is_fixed_size_binary(pa_type):
+            return "bytes"
+    if pd.api.types.is_datetime64_any_dtype(dtype):
+        return "datetime"
+    if dtype != object and pd.api.types.is_string_dtype(dtype):
+        return "text"
+    return _KIND_NAMES.get(getattr(dtype, "kind", None), "unknown")
+
+
 def describe_query_result(frame: Any, *, source_preview_limited: bool | None) -> dict:
     """Describe a returned frame without recording cell values or claiming coverage."""
     labels = frame.columns
@@ -25,7 +56,7 @@ def describe_query_result(frame: Any, *, source_preview_limited: bool | None) ->
         columns.append({
             "name": name[:_MAX_COLUMN_LABEL],
             "name_truncated": len(name) > _MAX_COLUMN_LABEL,
-            "kind": _KIND_NAMES.get(getattr(dtype, "kind", None), "unknown"),
+            "kind": _column_kind(dtype),
         })
     return {
         "version": 1,
@@ -358,10 +389,17 @@ def _review_elapsed_time(frame: Any, column: str) -> dict:
     matches = [index for index, label in enumerate(frame.columns) if isinstance(label, str) and label == column]
     if len(matches) != 1:
         return unknown
+    import pandas as pd
+
     values = frame.iloc[:, matches[0]]
-    if getattr(values.dtype, "kind", None) not in ("i", "u", "f"):
+    is_num = (
+        getattr(values.dtype, "kind", None) in ("i", "u", "f")
+        or (pd.api.types.is_numeric_dtype(values.dtype) and not pd.api.types.is_bool_dtype(values.dtype))
+    )
+    if not is_num:
         return unknown
-    values = values.dropna()
+    from data.sources._utils import to_float_series
+    values = to_float_series(values.dropna()).dropna()
     if values.empty:
         return unknown
     negative = int(values.lt(0).sum())
@@ -387,17 +425,19 @@ def _review_boolean_columns(frame: Any, columns: list[str], dialect: str) -> dic
         if len(matches) != 1:
             unresolved = True
             continue
+        import pandas as pd
+
         values = frame.iloc[:, matches[0]].dropna()
         if values.empty:
             unresolved = True
-        elif getattr(values.dtype, "kind", None) == "b":
+        elif pd.api.types.is_bool_dtype(values.dtype):
             checked += len(values)
         else:
             for value in values:
                 if isinstance(value, str) and value.strip().casefold() in {"true", "false"}:
                     text_values += 1
                     checked += 1
-                elif isinstance(value, Real) and value in (0, 1):
+                elif isinstance(value, (Real, Decimal)) and not isinstance(value, bool) and value in (0, 1):
                     checked += 1
                 else:
                     unresolved = True

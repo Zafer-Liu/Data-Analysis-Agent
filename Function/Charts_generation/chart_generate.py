@@ -723,8 +723,13 @@ def _auto_detect_mapping(df: pd.DataFrame, chart_type: str) -> Dict[str, str]:
     try:
         df = df.copy()
         df.columns = df.columns.map(str)
-        numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
-        string_cols = df.select_dtypes(include=['object', 'string']).columns.tolist()
+        from data.sources._utils import numeric_column_names
+        numeric_cols = numeric_column_names(df)
+        numeric_set = set(numeric_cols)
+        string_cols = [
+            c for c in df.select_dtypes(include=['object', 'string']).columns
+            if c not in numeric_set
+        ]
         
         mapping = {}
         chart_key = _chart_key(chart_type)
@@ -874,8 +879,13 @@ def recommend_charts(df: pd.DataFrame = None, excel_path: str = None, limit: int
         if df is None:
             return []
         
-        numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
-        string_cols = df.select_dtypes(include=['object', 'string']).columns.tolist()
+        from data.sources._utils import numeric_column_names
+        numeric_cols = numeric_column_names(df)
+        numeric_set = set(numeric_cols)
+        string_cols = [
+            c for c in df.select_dtypes(include=['object', 'string']).columns
+            if c not in numeric_set
+        ]
         
         recommendations = []
         

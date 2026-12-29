@@ -154,9 +154,13 @@ def _scalar(value):
         if not math.isfinite(value):
             raise ValueError('Non-finite number. Handle infinities explicitly in SQL.')
         return float(value)
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError('Non-finite number. Handle infinities explicitly in SQL.')
+        return value
     if isinstance(value, (dt.date, dt.time)):
         return value.isoformat()
-    if isinstance(value, (str, Decimal, dt.timedelta, uuid.UUID)):
+    if isinstance(value, (str, dt.timedelta, uuid.UUID)):
         return str(value)
     raise ValueError('Unsupported cell type. Convert binary or custom columns explicitly in SQL.')
 
@@ -173,6 +177,16 @@ def _csv_text(value):
     return value
 
 
+def _is_decimal_series(series) -> bool:
+    if isinstance(series.dtype, pd.ArrowDtype):
+        import pyarrow as pa
+        return bool(pa.types.is_decimal(series.dtype.pyarrow_dtype))
+    if series.dtype == object:
+        non_null = [v for v in series if v is not None and v is not pd.NA and v is not pd.NaT and not (isinstance(v, float) and math.isnan(v))]
+        return bool(non_null) and all(isinstance(v, Decimal) for v in non_null)
+    return False
+
+
 def decimal_places(frame, decimals=None, column_decimals=None) -> dict[int, int]:
     """Map the optional decimal arguments onto numeric result columns by position.
 
@@ -186,11 +200,18 @@ def decimal_places(frame, decimals=None, column_decimals=None) -> dict[int, int]
 
     names = [str(c) for c in frame.columns]
     kinds = [frame.iloc[:, j].dtype for j in range(len(names))]
-    numeric = [pd.api.types.is_numeric_dtype(k) and not pd.api.types.is_bool_dtype(k) for k in kinds]
+    is_dec = [_is_decimal_series(frame.iloc[:, j]) for j in range(len(names))]
+    numeric = [
+        (pd.api.types.is_numeric_dtype(k) and not pd.api.types.is_bool_dtype(k)) or is_dec[j]
+        for j, k in enumerate(kinds)
+    ]
     out = {}
     if decimals is not None:
         value = places(decimals, 'decimals')
-        out = {j: value for j, k in enumerate(kinds) if numeric[j] and pd.api.types.is_float_dtype(k)}
+        out = {
+            j: value for j, k in enumerate(kinds)
+            if numeric[j] and (pd.api.types.is_float_dtype(k) or is_dec[j])
+        }
     if column_decimals is not None:
         if not isinstance(column_decimals, dict) or not column_decimals:
             raise ValueError('column_decimals must be a non-empty object mapping result column names to integers')
@@ -212,7 +233,7 @@ def _fixed(value, places: int) -> str:
 
 
 def _is_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
 
 
 def validate_text_file(content: bytes, kind: str) -> None:
@@ -281,10 +302,18 @@ def render_query_result(frame, kind: str, checkpoint, decimals: dict[int, int] |
         for i, row in enumerate(rows()):
             if i:
                 out.write(b',\n')
-            for j, places in decimals.items():
-                if isinstance(row[j], float):
-                    # JSON numbers carry no trailing zeros; round the value itself (no -0.0).
-                    row[j] = int(round(row[j])) if places == 0 else round(row[j], places) + 0.0
+            for j in range(len(row)):
+                val = row[j]
+                if isinstance(val, (float, Decimal)):
+                    fv = float(val)
+                    if not math.isfinite(fv):
+                        raise ValueError('Non-finite number. Handle infinities explicitly in SQL.')
+                    if j in decimals:
+                        places = decimals[j]
+                        # JSON numbers carry no trailing zeros; round the value itself (no -0.0).
+                        row[j] = int(round(val)) if places == 0 else float(round(val, places)) + 0.0
+                    elif isinstance(val, Decimal):
+                        row[j] = fv
             record = json.dumps(dict(zip(headers, row)), ensure_ascii=False, allow_nan=False)
             out.write(record.encode('utf-8'))
         out.write(b']\n')
@@ -300,7 +329,10 @@ def render_query_result(frame, kind: str, checkpoint, decimals: dict[int, int] |
             for j, value in enumerate(row, 1):
                 places = decimals.get(j - 1) if fixed and _is_number(value) else None
                 if places is not None:
-                    value = round(value, places) + (0.0 if isinstance(value, float) else 0)
+                    if isinstance(value, Decimal):
+                        value = int(round(value)) if places == 0 else float(round(value, places)) + 0.0
+                    else:
+                        value = round(value, places) + (0.0 if isinstance(value, float) else 0)
                 if isinstance(value, int) and abs(value) >= 10**15:
                     value = str(value)  # preserve long IDs against Excel numeric rounding
                 if isinstance(value, str) and len(value.encode('utf-16-le')) > 65534:

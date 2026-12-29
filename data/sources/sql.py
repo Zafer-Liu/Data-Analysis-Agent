@@ -215,17 +215,11 @@ class SQLDataSource(DataSource):
         log.info("[SQLDataSource] bounded cache admission for %r", table_name)
         try:
             df = self._read_remote_bounded(f"SELECT * FROM {q}", row_limit=_LAZY_LOAD_ROW_LIMIT)
-            # Register directly without _sanitize_df — SQL types are already correct
-            # and _sanitize_df's float→datetime heuristic is for Excel files only.
-            # The shared "_tmp_sql_" view name makes concurrent loads of different
-            # tables race — hold the lock across register→execute→unregister so
-            # table A's data can't be picked up by table B's CREATE.
+            # _register preserves exact SQL/Arrow/Decimal types without Excel
+            # float→date guessing, and tolerates >38-digit Decimal256 or mixed
+            # object columns. Hold the lock so concurrent loads never race.
             with self._duck_lock:
-                self._duck.register("_tmp_sql_", df)
-                self._duck.execute(
-                    f'CREATE OR REPLACE TABLE "{table_name}" AS SELECT * FROM _tmp_sql_'
-                )
-                self._duck.unregister("_tmp_sql_")
+                _register(self._duck, table_name, df)
                 self._loaded.add(table_name)
             log.info("[SQLDataSource] loaded %r → %d rows into DuckDB", table_name, len(df))
             return True

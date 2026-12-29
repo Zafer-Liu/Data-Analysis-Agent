@@ -25,7 +25,8 @@ def winsorize(
     if not (0 <= lower_pct < upper_pct <= 100):
         return df.copy(), f"❌ 分位数范围无效：lower={lower_pct}, upper={upper_pct}（须 0 ≤ lower < upper ≤ 100）"
 
-    numeric_all = df.select_dtypes(include=[np.number]).columns.tolist()
+    from data.sources._utils import numeric_column_names, to_float_series
+    numeric_all = numeric_column_names(df)
     target = [c for c in columns if c in numeric_all] if columns else numeric_all
 
     if not target:
@@ -36,11 +37,16 @@ def winsorize(
             "|------|--------|--------|----------|----------|"]
 
     for col in target:
-        lo = float(df[col].quantile(lower_pct / 100))
-        hi = float(df[col].quantile(upper_pct / 100))
-        n_lo = int((df[col] < lo).sum())
-        n_hi = int((df[col] > hi).sum())
-        cleaned[col] = cleaned[col].clip(lower=lo, upper=hi)
+        num = (
+            to_float_series(df[col])
+            if (df[col].dtype == object or isinstance(df[col].dtype, pd.ArrowDtype))
+            else df[col]
+        )
+        lo = float(num.quantile(lower_pct / 100))
+        hi = float(num.quantile(upper_pct / 100))
+        n_lo = int((num < lo).sum())
+        n_hi = int((num > hi).sum())
+        cleaned[col] = num.clip(lower=lo, upper=hi)
         rows.append(f"| {col} | {lo:.4g} | {hi:.4g} | {n_lo} | {n_hi} |")
 
     summary = (
