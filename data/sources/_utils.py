@@ -36,14 +36,22 @@ def _clean_identifier(raw: str) -> str:
 def _dedup_columns(cols: List[str]) -> List[str]:
     """Append _2, _3 … to duplicate column names."""
     seen: dict = {}
+    used: set = set()
+    reserved = set(cols)
     result = []
     for c in cols:
         if c not in seen:
             seen[c] = 1
+            used.add(c)
             result.append(c)
         else:
             seen[c] += 1
-            result.append(f"{c}_{seen[c]}")
+            candidate = f"{c}_{seen[c]}"
+            while candidate in used or candidate in reserved:
+                seen[c] += 1
+                candidate = f"{c}_{seen[c]}"
+            used.add(candidate)
+            result.append(candidate)
     return result
 
 
