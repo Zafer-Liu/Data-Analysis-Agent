@@ -946,7 +946,9 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         guide_query_finish: bool = False,
         review_numeric_output: bool = False,
         review_population_scope: bool = False,
+        local_execution_allowed: bool = False,
     ):
+        self._local_execution_allowed = bool(local_execution_allowed)
         self._guide_query_finish = guide_query_finish
         self._review_numeric_output = review_numeric_output
         self._review_population_scope = review_population_scope
@@ -5079,6 +5081,8 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                         elif name == "browser_close":
                             tool_result = browser_close()
                         elif name == "configure_hooks":
+                            if not getattr(self, "_local_execution_allowed", False):
+                                raise ValueError("远程会话禁止修改本机 Hooks 配置（请在本机界面操作，或由管理员显式开启 BAA_ALLOW_REMOTE_EXEC=1）。")
                             tool_result = configure_hooks_from_agent(
                                 args.get("settings"),
                                 merge=_as_bool_arg(args.get("merge", True)),
@@ -5086,6 +5090,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                 confirm_command_hooks=_as_bool_arg(
                                     args.get("confirm_command_hooks", False)
                                 ),
+                                local_execution_allowed=self._local_execution_allowed,
                             )
                         elif name == "create_feishu_bitable":
                             from data.feishu_bitable_service import create_bitable

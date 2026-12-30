@@ -1006,9 +1006,10 @@ HOOKS_AUTOMATION_TOOL_SCHEMAS = [
                 "Validate and save a Hooks configuration. Use this after reading user-provided "
                 "documentation and deriving the hook JSON. The settings object must match the "
                 "Hooks API shape: {enabled, allow_command_hooks, hooks:[{id,event,if,reject,once,async,action}]}."
-                " prompt/http actions are always supported. command actions are supported only when "
-                "the user explicitly asks for a local Python script hook and confirm_command_hooks=true; "
-                "the command must be a simple Python .py script invocation, not arbitrary shell. "
+                " prompt/http actions are always supported. command actions require allow_command_hooks to "
+                "already be enabled by the user in the local Settings → Hooks UI (this tool cannot auto-enable "
+                "allow_command_hooks), and the command must be a simple invocation of an existing local .py script "
+                "without -c/-m flags or shell operators. "
                 "Prefer merge=true to preserve existing hooks. "
                 "After calling this tool, summarize what was configured and mention that it applies from "
                 "the next turn/tool call."
@@ -1036,9 +1037,10 @@ HOOKS_AUTOMATION_TOOL_SCHEMAS = [
                     "confirm_command_hooks": {
                         "type": "boolean",
                         "description": (
-                            "Set true only when the user explicitly asked to configure a command hook. "
-                            "This enables allow_command_hooks and permits simple Python script commands "
-                            "such as python path/to/hook.py. Never set true for shell snippets."
+                            "Confirm the user explicitly asked to configure a command hook. "
+                            "Cannot auto-enable allow_command_hooks; the user must first enable it "
+                            "in the local Settings → Hooks UI. Only existing local .py script files "
+                            "are accepted (no -c/-m or shell snippets)."
                         ),
                     },
                 },

@@ -149,6 +149,9 @@ def _serve(app, host: str, port: int):
     waitress ≥ 3.0 支持 chunked transfer-encoding，SSE 流式正常。
     保留 gunicorn 作为 Linux 生产备选（通过环境变量 BAA_WSGI=gunicorn 切换）。
     """
+    from infrastructure.local_access import register_app_listen_endpoint
+
+    register_app_listen_endpoint(host, port)
     wsgi = os.environ.get("BAA_WSGI", "waitress").lower()
     if wsgi == "gunicorn":
         # 仅 Linux 可用；本地 Windows 不走这条路径

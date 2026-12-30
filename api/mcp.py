@@ -47,6 +47,89 @@ from agent.mcp_access import ROLES, approved, restriction, signature
 from infrastructure.public_web import validate_outbound_url
 
 
+# Python stdlib / runner modules that execute arbitrary code or tamper with the host via -m
+_BLOCKED_PYTHON_MODULES = frozenset({
+    "timeit", "pdb", "code", "codeop", "idlelib", "cprofile", "profile", "trace",
+    "doctest", "runpy", "pip", "venv", "ensurepip", "webbrowser", "antigravity",
+    "http", "smtpd", "ftplib", "telnetlib", "shutil", "tarfile", "zipfile",
+    "pydoc", "unittest", "compileall", "py_compile", "site", "sysconfig",
+    "asyncio", "subprocess", "os", "posix", "nt", "builtins", "ctypes",
+    "importlib", "base64", "json",
+})
+_BLOCKED_NODE_FLAGS = frozenset({"-e", "--eval", "-p", "--print", "-r", "--require", "--import"})
+_PYTHON_BIN_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)?)?|py)$")
+
+
+def _stdio_executable_name(command_text: str) -> str:
+    name = Path(command_text).name.lower()
+    for suffix in (".exe", ".cmd", ".bat"):
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    return name
+
+
+def _validate_stdio_runtime_args(command_text: str, args: list) -> tuple[bool, str]:
+    exe = _stdio_executable_name(command_text)
+    str_args = [str(a) for a in args]
+    if _PYTHON_BIN_RE.match(exe):
+        i = 0
+        while i < len(str_args):
+            arg = str_args[i]
+            if arg == "--":
+                break
+            if arg == "-":
+                return False, "禁止使用 Python stdin (-) 执行内联代码"
+            if arg in {"-c", "--command"} or arg.startswith("--command="):
+                return False, "禁止使用 Python -c 执行内联代码"
+            if arg.startswith("-") and not arg.startswith("--"):
+                flags = arg[1:]
+                # Attached -c<code> or combined short flags containing c (e.g. -uc, -Ic)
+                if flags.startswith("c") or "c" in flags.split("m", 1)[0]:
+                    return False, "禁止使用 Python -c 执行内联代码"
+                # Handle -m / -m<module> / -um <module>
+                if "m" in flags:
+                    m_idx = flags.index("m")
+                    attached = flags[m_idx + 1 :]
+                    if attached:
+                        module_name = attached
+                    elif i + 1 < len(str_args):
+                        module_name = str_args[i + 1]
+                    else:
+                        return False, "Python -m 缺少模块名"
+                    if any(ch.isspace() or ord(ch) < 32 for ch in module_name):
+                        return False, "Python -m 模块名包含非法字符"
+                    top_pkg = module_name.split(".", 1)[0].strip().lower()
+                    if not top_pkg or top_pkg in _BLOCKED_PYTHON_MODULES:
+                        return False, f"禁止通过 Python -m 运行内置/高危模块: {module_name}"
+                    break
+                if flags in {"W", "X", "check-hash-based-pycs"}:
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if arg.startswith("--"):
+                if arg in {"--check-hash-based-pycs"}:
+                    i += 2
+                    continue
+                i += 1
+                continue
+            # First positional arg is the script path; remaining args belong to it.
+            break
+    elif exe == "node":
+        for arg in str_args:
+            if arg == "--":
+                break
+            if not arg.startswith("-"):
+                break
+            flag = arg.split("=", 1)[0]
+            if flag in _BLOCKED_NODE_FLAGS:
+                return False, f"禁止使用 Node 参数 {flag} 执行内联代码或预加载模块"
+    elif exe == "deno" and str_args and str_args[0] == "eval":
+        return False, "禁止使用 deno eval 执行内联代码"
+    return True, ""
+
+
 def _validate_stdio(command: str, args: list, env: dict) -> tuple[bool, str]:
     command_text = str(command or "").strip()
     if not is_allowed_stdio_command(command_text):
@@ -58,10 +141,13 @@ def _validate_stdio(command: str, args: list, env: dict) -> tuple[bool, str]:
         return False, "命令路径包含不允许的 cmd 特殊字符"
     for arg in args:
         arg_text = str(arg)
-        if _SHELL_META_RE.search(arg_text):
+        if "\x00" in arg_text or _SHELL_META_RE.search(arg_text):
             return False, f"参数包含不允许的 shell 特殊字符: {arg!r}"
         if cmd_shim and _CMD_SHIM_META_RE.search(arg_text):
             return False, f"参数包含不允许的 cmd 特殊字符: {arg!r}"
+    ok, reason = _validate_stdio_runtime_args(command_text, args)
+    if not ok:
+        return False, reason
     for key, value in env.items():
         key_name = str(key or "").strip()
         upper = key_name.upper()

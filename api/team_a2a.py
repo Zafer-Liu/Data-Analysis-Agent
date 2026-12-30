@@ -300,8 +300,11 @@ def _send_message(store, sess, user_id, mode, team_name, member_name, params):
         _check_quota(user_id, mode, hosted)
         snapshot = sess.acquire_data_source_snapshot()
         context.add_exit_callback(snapshot.release)
+        from .local_access import is_local_execution_allowed
+        local_execution_allowed = is_local_execution_allowed()
         agent = _build_agent(
             sess, workspace_id=store.workspace_id, source_snapshot=snapshot, user_id=user_id,
+            local_execution_allowed=local_execution_allowed,
         )
         agent._execution_context = context
         context.checkpoint()

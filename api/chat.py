@@ -502,6 +502,7 @@ def _apply_sql_analysis_context(sess, data_context: dict | None) -> list[dict]:
 def _build_agent(
     sess, *, workspace_id: str | None = None, source_snapshot=None,
     hook_engine=None, hook_context=None, user_id: str = "",
+    local_execution_allowed: bool = False,
 ) -> BusinessAgent:
     provider = sess.model_provider or config_manager.get_default_provider()
     if not provider:
@@ -584,6 +585,7 @@ def _build_agent(
         session_id=sess.session_id,
         workspace_id=workspace_id,
         user_id=user_id,
+        local_execution_allowed=local_execution_allowed,
         job_runner=sess.job_runner,
         context_window=getattr(cfg, "context_window", None),
         max_output_tokens=getattr(cfg, "max_output_tokens", None),
@@ -1199,6 +1201,9 @@ def chat_stream(sid: str):
              sid, activation.kind, activation.name or "(none)",
              _visible_msg_count(sess.history), message)
 
+    from .local_access import is_local_execution_allowed
+    local_execution_allowed = is_local_execution_allowed()
+
     def _sse(obj) -> str:
         from agent.events import serialize_event
         return f"data: {json.dumps(serialize_event(obj), ensure_ascii=False)}\n\n"
@@ -1265,6 +1270,7 @@ def chat_stream(sid: str):
                 hook_engine=hook_engine,
                 hook_context=hook_context,
                 user_id=user_id,
+                local_execution_allowed=local_execution_allowed,
             )
             agent._execution_context = execution_context
             execution_context.checkpoint()

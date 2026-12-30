@@ -14,6 +14,7 @@ from infrastructure.forecast_client import ForecastError
 from infrastructure.local_service_client import (
     ServiceError, discover_models, openai_base, probe, request_service, token_for,
 )
+from .local_access import require_local_execution
 
 bp = Blueprint("local_services", __name__)
 
@@ -93,6 +94,7 @@ def list_services():
 
 @bp.post("/api/local-services")
 @bp.put("/api/local-services/<identifier>")
+@require_local_execution
 def save_service(identifier=None):
     payload = _body()
     old = _get(identifier) if identifier else None
@@ -119,6 +121,7 @@ def save_service(identifier=None):
 
 
 @bp.delete("/api/local-services/<identifier>")
+@require_local_execution
 def remove_service(identifier):
     _get(identifier)
     _deactivate(identifier)
@@ -129,6 +132,7 @@ def remove_service(identifier):
 
 
 @bp.post("/api/local-services/<identifier>/test")
+@require_local_execution
 def test_service(identifier):
     cfg = _get(identifier)
     check = {"checked_at": datetime.now(timezone.utc).isoformat()}
@@ -144,6 +148,7 @@ def test_service(identifier):
 
 
 @bp.post("/api/local-services/<identifier>/stop")
+@require_local_execution
 def stop_model(identifier):
     cfg = _get(identifier)
     if _body().get("confirmed") is not True:
@@ -156,6 +161,7 @@ def stop_model(identifier):
 
 
 @bp.post("/api/local-services/forecast/stop")
+@require_local_execution
 def stop_owned_forecast():
     if _body().get("confirmed") is not True:
         raise ValueError("请确认停止模型 / Confirm stopping the model")
@@ -168,6 +174,7 @@ def stop_owned_forecast():
 
 
 @bp.post("/api/local-services/<identifier>/invoke")
+@require_local_execution
 def invoke_service(identifier):
     cfg = _get(identifier)
     if cfg["protocol"] != "http":
@@ -179,6 +186,7 @@ def invoke_service(identifier):
 
 
 @bp.post("/api/local-services/<identifier>/models/register")
+@require_local_execution
 def register_model(identifier):
     cfg = _get(identifier)
     if cfg["protocol"] != "openai":
@@ -193,6 +201,7 @@ def register_model(identifier):
 
 
 @bp.post("/api/local-services/<identifier>/activate")
+@require_local_execution
 def activate_forecast(identifier):
     cfg = _get(identifier)
     if cfg["protocol"] != "timesfm":

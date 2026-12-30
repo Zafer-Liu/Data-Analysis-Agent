@@ -31,12 +31,39 @@ def _flatten_json(data) -> pd.DataFrame:
 class HTTPAPIDataSource(DataSource):
     """Fetch data from an HTTP REST endpoint and load into DuckDB in-memory."""
 
-    def __init__(self, url: str, auth_type: str = "none", auth_value: str = "",
-                 display_name: str = ""):
+    def __init__(
+        self,
+        url: str,
+        auth_type: str = "none",
+        auth_value: str = "",
+        display_name: str = "",
+        *,
+        allow_private: bool | None = None,
+        allow_loopback: bool | None = None,
+    ):
+        from infrastructure.paths import is_cloud_managed_runtime
+
         self._url = url
         self._auth_type = auth_type
         self._auth_value = auth_value
         self.name = display_name or url
+        resolved_private = (not is_cloud_managed_runtime()) if allow_private is None else bool(allow_private)
+        if allow_loopback is None:
+            resolved_loopback = False
+            if resolved_private:
+                try:
+                    from flask import has_request_context
+
+                    if has_request_context():
+                        from api.local_access import is_local_request_trusted
+
+                        resolved_loopback = is_local_request_trusted()
+                except Exception:
+                    resolved_loopback = False
+        else:
+            resolved_loopback = resolved_private and bool(allow_loopback)
+        self._allow_private = resolved_private
+        self._allow_loopback = resolved_loopback
         self._conn = _new_conn()
         self._table = "api_data"
         self._load()
@@ -50,14 +77,14 @@ class HTTPAPIDataSource(DataSource):
         return headers
 
     def _load(self):
-        from infrastructure.paths import is_cloud_managed_runtime
         from infrastructure.public_web import open_outbound_url
 
         with open_outbound_url(
             self._url,
             headers=self._build_headers(),
             timeout=30,
-            allow_private=not is_cloud_managed_runtime(),
+            allow_private=self._allow_private,
+            allow_loopback=self._allow_loopback,
         ) as (resp, _final_url):
             resp.raise_for_status()
             content_type = resp.headers.get("Content-Type", "")

@@ -7,6 +7,7 @@ from pathlib import Path
 import threading
 from urllib.parse import urlsplit
 
+from infrastructure.local_access import is_self_app_url
 from infrastructure.paths import runtime_config_path
 
 LOCK = threading.RLock()
@@ -49,6 +50,8 @@ def validate_url(value: str, mode: str = "api") -> str:
         raise ValueError("请填写不含密钥和查询参数的 HTTP(S) 地址 / Use an HTTP(S) URL without credentials or query")
     if port is not None and not 1 <= port <= 65535:
         raise ValueError("端口应为 1–65535 / Port must be 1–65535")
+    if is_self_app_url(value):
+        raise ValueError("服务地址不能指向当前应用监听地址和端口 / Service URL cannot target this application's listening address")
     local = p.hostname in {"localhost", "127.0.0.1", "::1"}
     docker_host = mode == "docker" and (
         p.hostname == "host.docker.internal" or ("." not in p.hostname and ":" not in p.hostname)

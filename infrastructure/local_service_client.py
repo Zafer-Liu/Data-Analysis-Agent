@@ -8,6 +8,11 @@ import urllib.request
 
 from data.local_services import validate_path
 from infrastructure.forecast_client import ForecastClient
+from infrastructure.local_access import (
+    INTERNAL_OUTBOUND_HEADER,
+    INTERNAL_OUTBOUND_HEADER_VALUE,
+    is_self_app_url,
+)
 
 MAX_RESPONSE = 1024 * 1024
 
@@ -32,7 +37,17 @@ def request_service(cfg, path, *, method="GET", body=None, token=None):
     path = validate_path(path)
     if method not in {"GET", "POST"}:
         raise ValueError("请求方法无效 / Invalid request method")
-    headers = {"Accept": "application/json", "User-Agent": "SageAgent-LocalServices/1.0"}
+    base_url = str(cfg.get("base_url") or "")
+    if is_self_app_url(base_url):
+        raise ValueError("服务地址不能指向当前应用监听地址和端口 / Service URL cannot target this application's listening address")
+    target_url = base_url.rstrip("/") + path
+    if is_self_app_url(target_url):
+        raise ValueError("服务地址不能指向当前应用监听地址和端口 / Service URL cannot target this application's listening address")
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "SageAgent-LocalServices/1.0",
+        INTERNAL_OUTBOUND_HEADER: INTERNAL_OUTBOUND_HEADER_VALUE,
+    }
     secret = token_for(cfg) if token is None else token
     if secret:
         headers["Authorization"] = "Bearer " + secret
@@ -47,7 +62,7 @@ def request_service(cfg, path, *, method="GET", body=None, token=None):
         if len(data) > 256 * 1024:
             raise ValueError("请求内容过大 / Request body is too large")
         headers["Content-Type"] = "application/json"
-    request = urllib.request.Request(cfg["base_url"].rstrip("/") + path, data=data, method=method, headers=headers)
+    request = urllib.request.Request(target_url, data=data, method=method, headers=headers)
     start = time.perf_counter()
     try:
         with urllib.request.build_opener(NoRedirect).open(request, timeout=cfg["timeout"]) as response:

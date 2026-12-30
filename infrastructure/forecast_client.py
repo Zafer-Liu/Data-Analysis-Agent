@@ -8,6 +8,11 @@ import urllib.error
 import urllib.request
 
 from data.forecast_config import load_config, validate_url
+from infrastructure.local_access import (
+    INTERNAL_OUTBOUND_HEADER,
+    INTERNAL_OUTBOUND_HEADER_VALUE,
+    is_self_app_url,
+)
 
 MODEL_ID = "google/timesfm-3.0-pytorch"
 QUANTILES = [i / 10 for i in range(1, 10)]
@@ -33,7 +38,14 @@ class ForecastClient:
             raise ForecastError("请先填写预测服务地址 / Configure a forecast service URL")
 
     def _request(self, path, payload=None, *, timeout=None):
-        headers = {"Accept": "application/json"}
+        target_url = self.base_url + path
+        if is_self_app_url(self.base_url) or is_self_app_url(target_url):
+            raise ValueError("服务地址不能指向当前应用监听地址和端口 / Service URL cannot target this application's listening address")
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": "SageAgent-Forecast/1.0",
+            INTERNAL_OUTBOUND_HEADER: INTERNAL_OUTBOUND_HEADER_VALUE,
+        }
         reference = self.config.get("credential_ref")
         if self.token is not None:
             headers["Authorization"] = "Bearer " + self.token
@@ -44,7 +56,7 @@ class ForecastClient:
         if payload is not None:
             headers["Content-Type"] = "application/json"
             data = json.dumps(payload, allow_nan=False).encode("utf-8")
-        request = urllib.request.Request(self.base_url + path, data=data, headers=headers)
+        request = urllib.request.Request(target_url, data=data, headers=headers)
         try:
             opener = urllib.request.build_opener(_NoRedirect())
             with opener.open(request, timeout=timeout or self.config.get("timeout", 180)) as response:

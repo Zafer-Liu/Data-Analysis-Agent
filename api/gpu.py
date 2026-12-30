@@ -7,6 +7,13 @@ from flask import Blueprint, abort, request, jsonify
 from infrastructure.paths import is_cloud_managed_runtime
 
 from infrastructure import credential_store, gpu_connections, gpu_detect, ssh_tunnel_manager
+from infrastructure.local_access import (
+    INTERNAL_OUTBOUND_HEADER,
+    INTERNAL_OUTBOUND_HEADER_VALUE,
+)
+from infrastructure.public_web import open_outbound_urllib
+from .local_access import require_local_execution
+from .state import require_local_runtime_config
 
 log = logging.getLogger(__name__)
 
@@ -20,7 +27,15 @@ def _disable_shared_gpu_config_in_cloud():
 
 
 def _models_at(base_url: str) -> list[str]:
-    with urllib.request.urlopen(base_url.rstrip("/") + "/v1/models", timeout=5) as response:
+    request_obj = urllib.request.Request(
+        base_url.rstrip("/") + "/v1/models",
+        headers={
+            "User-Agent": "SageAgent-GPU/1.0",
+            INTERNAL_OUTBOUND_HEADER: INTERNAL_OUTBOUND_HEADER_VALUE,
+        },
+        method="GET",
+    )
+    with open_outbound_urllib(request_obj, timeout=5, allow_private=True, allow_loopback=True) as response:
         payload = json.loads(response.read().decode("utf-8", "replace"))
     return [item.get("id") for item in payload.get("data", []) if item.get("id")]
 
@@ -34,9 +49,15 @@ def _test_model_at(base_url: str, model: str) -> str:
     }).encode("utf-8")
     request_obj = urllib.request.Request(
         base_url.rstrip("/") + "/v1/chat/completions", data=body,
-        headers={"Content-Type": "application/json", "Authorization": "Bearer no-key"}, method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer no-key",
+            "User-Agent": "SageAgent-GPU/1.0",
+            INTERNAL_OUTBOUND_HEADER: INTERNAL_OUTBOUND_HEADER_VALUE,
+        },
+        method="POST",
     )
-    with urllib.request.urlopen(request_obj, timeout=20) as response:
+    with open_outbound_urllib(request_obj, timeout=20, allow_private=True, allow_loopback=True) as response:
         payload = json.loads(response.read().decode("utf-8", "replace"))
     choices = payload.get("choices") or []
     content = ((choices[0].get("message") or {}).get("content") if choices else "") or ""
@@ -56,6 +77,8 @@ def gpu_status():
 
 
 @bp.post("/api/gpu/enabled")
+@require_local_runtime_config
+@require_local_execution
 def set_gpu_enabled():
     """设置「启用 GPU 算力」总开关。"""
     d = request.json or {}
@@ -73,6 +96,8 @@ def list_connections():
 
 
 @bp.post("/api/gpu/connections")
+@require_local_runtime_config
+@require_local_execution
 def create_connection():
     """Create a connection, delegating password storage to the OS vault."""
     payload = request.json or {}
@@ -94,6 +119,8 @@ def create_connection():
 
 
 @bp.delete("/api/gpu/connections/<connection_id>")
+@require_local_runtime_config
+@require_local_execution
 def delete_connection(connection_id: str):
     connection = gpu_connections.delete_connection(connection_id)
     if connection is None:
@@ -109,6 +136,8 @@ def delete_connection(connection_id: str):
 
 
 @bp.post("/api/gpu/connections/<connection_id>/host-key")
+@require_local_runtime_config
+@require_local_execution
 def inspect_connection_host_key(connection_id: str):
     connection = gpu_connections.get_connection(connection_id)
     if connection is None:
@@ -123,6 +152,8 @@ def inspect_connection_host_key(connection_id: str):
 
 
 @bp.post("/api/gpu/connections/<connection_id>/trust-host-key")
+@require_local_runtime_config
+@require_local_execution
 def trust_connection_host_key(connection_id: str):
     connection = gpu_connections.get_connection(connection_id)
     if connection is None:
@@ -143,6 +174,8 @@ def trust_connection_host_key(connection_id: str):
 
 
 @bp.post("/api/gpu/connections/<connection_id>/connect")
+@require_local_runtime_config
+@require_local_execution
 def connect_connection(connection_id: str):
     connection = gpu_connections.get_connection(connection_id)
     if connection is None:
@@ -173,6 +206,8 @@ def connect_connection(connection_id: str):
 
 
 @bp.post("/api/gpu/connections/<connection_id>/disconnect")
+@require_local_runtime_config
+@require_local_execution
 def disconnect_connection(connection_id: str):
     if gpu_connections.get_connection(connection_id) is None:
         return jsonify({"ok": False, "message": "连接不存在"}), 404
@@ -201,6 +236,8 @@ def connection_status(connection_id: str):
 
 
 @bp.post("/api/gpu/connections/<connection_id>/training/preflight")
+@require_local_runtime_config
+@require_local_execution
 def training_preflight(connection_id: str):
     """Mark an SSH connection as a training target only after fixed-runner checks."""
     connection = gpu_connections.get_connection(connection_id)
@@ -236,6 +273,8 @@ def connection_models(connection_id: str):
 
 
 @bp.post("/api/gpu/connections/<connection_id>/models/register")
+@require_local_runtime_config
+@require_local_execution
 def register_connection_model(connection_id: str):
     """Register one discovered model as a local OpenAI-compatible provider."""
     connection = gpu_connections.get_connection(connection_id)
@@ -260,6 +299,8 @@ def register_connection_model(connection_id: str):
 
 
 @bp.post("/api/gpu/connections/<connection_id>/models/test")
+@require_local_runtime_config
+@require_local_execution
 def test_connection_model(connection_id: str):
     """Execute a bounded real inference request for connection acceptance."""
     connection = gpu_connections.get_connection(connection_id)

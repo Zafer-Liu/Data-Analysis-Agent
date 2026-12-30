@@ -10,9 +10,10 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, has_request_context, request, jsonify
 from werkzeug.utils import secure_filename
 
+from .local_access import is_local_request_trusted
 from .state import session_manager, datasource_config_manager, check_session_ownership, require_session_ownership
 from data.connector import ExcelDataSource, CSVDataSource, SQLDataSource, GoogleSheetsDataSource, HTTPAPIDataSource
 from data.sources.excel import excel_requires_job, parse_excel_job
@@ -317,8 +318,10 @@ def _restore_source(info: dict, *, sid: str = "", user_id: str = ""):
         url = str(info.get("url") or "")
         if not url:
             raise ValueError("API URL 为空")
+        allow_private = not _is_cloud()
+        allow_loopback = allow_private and (is_local_request_trusted() if has_request_context() else False)
         try:
-            validate_outbound_url(url, allow_private=not _is_cloud())
+            validate_outbound_url(url, allow_private=allow_private, allow_loopback=allow_loopback)
         except ValueError as exc:
             raise ValueError(f"API URL 不允许访问: {exc}") from exc
         return HTTPAPIDataSource(
@@ -326,6 +329,8 @@ def _restore_source(info: dict, *, sid: str = "", user_id: str = ""):
             str(info.get("auth_type") or "none"),
             str(info.get("auth_value") or ""),
             name,
+            allow_private=allow_private,
+            allow_loopback=allow_loopback,
         )
     if kind == "feishu":
         app_token = str(info.get("app_token") or "")
@@ -1066,13 +1071,22 @@ def connect_api(sid: str):
         auth_value = saved.get("auth_value", "")
     if auth_type not in ("none", "bearer", "api_key"):
         return jsonify({"error": "认证方式无效，支持: none / bearer / api_key"}), 400
+    allow_private = not _is_cloud()
+    allow_loopback = allow_private and is_local_request_trusted()
     try:
-        validate_outbound_url(url, allow_private=not _is_cloud())
+        validate_outbound_url(url, allow_private=allow_private, allow_loopback=allow_loopback)
     except ValueError as exc:
         return jsonify({"error": f"API URL 不允许访问: {exc}"}), 400
 
     try:
-        source = HTTPAPIDataSource(url, auth_type, auth_value, display_name)
+        source = HTTPAPIDataSource(
+            url,
+            auth_type,
+            auth_value,
+            display_name,
+            allow_private=allow_private,
+            allow_loopback=allow_loopback,
+        )
         sess = session_manager.get_or_create(sid)
         source_id = sess.add_source(source)
         datasource_config_manager.save("api", {

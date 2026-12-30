@@ -7,6 +7,8 @@ from data.forecast_config import DEFAULTS, load_config, normalize_config, public
 from infrastructure import forecast_runtime
 from infrastructure.forecast_client import ForecastClient, ForecastError
 from infrastructure.model_assets import MODEL, REVISION, WEIGHT_SIZE
+from .local_access import require_local_execution
+from .state import require_local_runtime_config
 
 bp = Blueprint("forecast", __name__)
 
@@ -50,6 +52,8 @@ def config():
 
 
 @bp.put("/api/forecast/config")
+@require_local_runtime_config
+@require_local_execution
 def update_config():
     if forecast_runtime.busy():
         return jsonify({"ok": False, "message": "模型操作正在运行，请完成后再保存 / Wait for the model operation to finish"}), 409
@@ -85,6 +89,8 @@ def update_config():
 
 
 @bp.post("/api/forecast/test")
+@require_local_runtime_config
+@require_local_execution
 def test_connection():
     payload = _body()
     _, cfg = _candidate(payload)
@@ -107,6 +113,8 @@ def runtime_status():
 
 
 @bp.post("/api/forecast/runtime")
+@require_local_runtime_config
+@require_local_execution
 def runtime_action():
     payload = _body()
     action = payload.get("action")

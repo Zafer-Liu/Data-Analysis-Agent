@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 from flask import jsonify, request
 
 from infrastructure.local_access import (
+    INTERNAL_OUTBOUND_HEADER,
+    INTERNAL_USER_AGENT_PREFIXES,
     allow_remote_execution,
     configured_allowed_hosts,
     host_without_port,
@@ -77,8 +79,18 @@ def is_local_hostname() -> bool:
     return is_loopback_host(hostname) or hostname in configured_allowed_hosts()
 
 
+def _is_internal_outbound_request() -> bool:
+    """True when the request carries markers added by our own outbound HTTP clients."""
+    if (request.headers.get(INTERNAL_OUTBOUND_HEADER) or "").strip():
+        return True
+    ua = (request.headers.get("User-Agent") or "").strip().lower()
+    return ua.startswith(INTERNAL_USER_AGENT_PREFIXES)
+
+
 def is_local_request_trusted() -> bool:
     """True only for direct loopback requests with a loopback Host header."""
+    if _is_internal_outbound_request():
+        return False
     if not is_loopback_address(request.remote_addr):
         return False
     if _has_forwarding_headers():
