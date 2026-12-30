@@ -2,6 +2,12 @@
 
 All notable changes to Business Analytics Agent are documented in this file.
 
+## [1.8.5](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.8.4...v1.8.5) (2026-12-30)
+
+### Bug Fixes
+
+* **security:** block arbitrary ODBC driver dlopen and harden upload/lifecycle guards ([61c9757](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/61c975737b09d78b30c6abc8bf3a2c65f31a58af))
+
 ## [1.8.4](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.8.3...v1.8.4) (2026-12-30)
 
 ### Bug Fixes
