@@ -2,6 +2,12 @@
 
 All notable changes to Business Analytics Agent are documented in this file.
 
+## [1.8.6](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.8.5...v1.8.6) (2026-12-30)
+
+### Bug Fixes
+
+* **deps:** upgrade pyarrow and minimatch for Dependabot alerts and remove unused bigdata manifest ([63c6fb7](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/63c6fb734608e2042d5cac379e593fa21d41c424))
+
 ## [1.8.5](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.8.4...v1.8.5) (2026-12-30)
 
 ### Bug Fixes
