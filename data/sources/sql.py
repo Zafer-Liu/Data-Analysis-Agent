@@ -44,6 +44,11 @@ class SQLDataSource(DataSource):
     """Connect to any SQLAlchemy-supported database with on-demand DuckDB caching."""
 
     def __init__(self, connection_string: str, display_name: str = ""):
+        from infrastructure.db_safety import validate_database_connection_string
+
+        db_error = validate_database_connection_string(connection_string)
+        if db_error:
+            raise ValueError(db_error)
         from sqlalchemy import create_engine, text, inspect as sa_inspect
 
         # SQL Server connections otherwise use the ODBC driver's long default

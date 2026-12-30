@@ -39,6 +39,14 @@ bp = Blueprint("lifecycle", __name__)
 @bp.before_request
 def _check_auth():
     _require_cloud_auth()
+    from .auth import is_cloud_managed
+    if not is_cloud_managed():
+        from .local_access import is_local_execution_allowed
+        if not is_local_execution_allowed():
+            return jsonify({
+                "error": "该操作仅允许在本机发起",
+                "code": "local_request_required",
+            }), 403
 
 
 def _require_cloud_auth():

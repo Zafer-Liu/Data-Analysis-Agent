@@ -23,9 +23,40 @@ _ALLOWED_DRIVERS = frozenset({
     "sqlite+pysqlite",
 })
 
+_ALLOWED_MSSQL_ODBC_DRIVERS = frozenset({
+    "odbc driver 18 for sql server",
+    "odbc driver 17 for sql server",
+    "odbc driver 13.1 for sql server",
+    "odbc driver 13 for sql server",
+    "odbc driver 11 for sql server",
+    "sql server",
+    "sql server native client 11.0",
+    "sql server native client 10.0",
+    "freetds",
+})
+
+_ALLOWED_MSSQL_QUERY_KEYS = frozenset({
+    "driver",
+    "encrypt",
+    "trustservercertificate",
+    "timeout",
+    "login_timeout",
+    "connect_timeout",
+    "query_timeout",
+    "charset",
+    "applicationintent",
+    "multisubnetfailover",
+    "mars_connection",
+    "app",
+    "application_name",
+})
+
+_ODBC_FORBIDDEN_CHARS = (";", "{", "}", "\r", "\n", "\x00")
+_ODBC_DRIVER_FORBIDDEN_TOKENS = ("/", "\\", ":", "..", ";", "{", "}", "=", "'", '"', "\x00", "\r", "\n")
+
 # Query parameters that drivers use to override the connection target or load
-# an external data file.  Checking only ``url.host`` is not enough: psycopg2,
-# PyMySQL and pyodbc all consume query/ODBC options when connecting.
+# an external data file/library.  Checking only ``url.host`` is not enough:
+# psycopg2, PyMySQL and pyodbc all consume query/ODBC options when connecting.
 _TARGET_OVERRIDE_KEYS = frozenset({
     "host",
     "hostaddr",
@@ -35,14 +66,53 @@ _TARGET_OVERRIDE_KEYS = frozenset({
     "dsn",
     "odbc_connect",
     "passfile",
+    "pgpassfile",
     "service",
     "service_name",
     "servicename",
+    "servicefile",
     "server",
     "servername",
     "address",
     "addr",
     "instance",
+    "driver",
+    "driver_path",
+    "filedsn",
+    "savefile",
+    "odbc_options",
+    "setup",
+    "trace",
+    "tracefile",
+    "trusted_connection",
+    "integrated_security",
+    "integrated security",
+    "authentication",
+    "uid",
+    "pwd",
+    "user",
+    "password",
+    "database",
+    "initial catalog",
+    "initial_catalog",
+    "read_default_file",
+    "read_default_group",
+    "ssl_ca",
+    "ssl_capath",
+    "ssl_cert",
+    "ssl_key",
+    "sslrootcert",
+    "sslcert",
+    "sslkey",
+    "sslcrl",
+    "sslcrldir",
+    "sslpassword",
+    "local_infile",
+    "load_data_local_infile",
+    "init_command",
+    "krbsrvname",
+    "gsslib",
+    "options",
 })
 _ATTACH_MARKERS = ("attachdbfilename", "attach_db", "databasefile")
 
@@ -120,7 +190,32 @@ def _sqlite_path_blocked(path: Path) -> bool:
     return False
 
 
-def validate_database_connection_string(conn_str: str) -> str | None:
+def _unpack_query_items(query) -> tuple[list[tuple[str, str]], set[str]]:
+    items: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    duplicates: set[str] = set()
+    for raw_key, raw_value in (query or {}).items():
+        key = str(raw_key or "").strip().lower()
+        if isinstance(raw_value, (list, tuple)):
+            if len(raw_value) > 1 or key in seen:
+                duplicates.add(key)
+            values = raw_value
+        else:
+            if key in seen:
+                duplicates.add(key)
+            values = (raw_value,)
+        seen.add(key)
+        for item in values:
+            items.append((key, str(item or "").strip()))
+    return items, duplicates
+
+
+def validate_database_connection_string(
+    conn_str: str,
+    *,
+    allow_loopback: bool | None = None,
+    allow_local_files: bool | None = None,
+) -> str | None:
     """Return a user-facing error for unsafe connection strings, else ``None``."""
     raw = str(conn_str or "").strip()
     if not raw:
@@ -135,13 +230,37 @@ def validate_database_connection_string(conn_str: str) -> str | None:
     if driver not in _ALLOWED_DRIVERS:
         return f"不支持的数据库驱动: {driver or 'unknown'}"
 
-    query_items = [
-        (str(key or "").strip().lower(), str(value or "").strip())
-        for key, value in (url.query or {}).items()
-    ]
+    is_mssql = driver in {"mssql", "mssql+pyodbc"}
+    query_items, duplicate_keys = _unpack_query_items(url.query)
+
+    if is_mssql:
+        for field_value in (url.host, url.database, url.username, url.password):
+            text_value = str(field_value or "")
+            if any(ch in text_value for ch in _ODBC_FORBIDDEN_CHARS):
+                return "SQL Server 连接字符串包含不允许的 ODBC 分隔符或控制字符"
+        if duplicate_keys:
+            return "SQL Server 连接字符串不允许重复查询参数"
+
     for key, value in query_items:
+        if any(ch in key or ch in value for ch in ("\x00", "\r", "\n")):
+            return "连接字符串查询参数包含非法控制字符"
         lowered_value = value.lower()
-        if key in _TARGET_OVERRIDE_KEYS:
+        if is_mssql:
+            if any(ch in key or ch in value for ch in _ODBC_FORBIDDEN_CHARS):
+                return "SQL Server 连接字符串查询参数包含不允许的 ODBC 分隔符或控制字符"
+            if key not in _ALLOWED_MSSQL_QUERY_KEYS:
+                return f"SQL Server 连接字符串不允许使用查询参数 {key}"
+            if key == "driver":
+                if (
+                    not value
+                    or any(tok in value for tok in _ODBC_DRIVER_FORBIDDEN_TOKENS)
+                    or lowered_value not in _ALLOWED_MSSQL_ODBC_DRIVERS
+                ):
+                    return (
+                        "不支持的 SQL Server ODBC 驱动名称，请使用系统已安装的官方驱动"
+                        "（如 ODBC Driver 17/18 for SQL Server）"
+                    )
+        elif key in _TARGET_OVERRIDE_KEYS:
             return f"连接字符串不允许通过查询参数 {key} 覆盖连接目标"
         if any(marker in key or marker in lowered_value for marker in _ATTACH_MARKERS):
             return "连接字符串不允许使用 AttachDbFilename 等本地文件附加参数"
@@ -161,6 +280,8 @@ def validate_database_connection_string(conn_str: str) -> str | None:
             return "不支持 SQLite URI 文件连接"
         if cloud:
             return "云端模式不支持连接服务器本地 SQLite 文件"
+        if allow_local_files is False:
+            return "当前请求不允许连接服务器本地 SQLite 文件"
         candidate = Path(database).expanduser()
         if not candidate.is_absolute():
             candidate = Path.cwd() / candidate
@@ -182,6 +303,7 @@ def validate_database_connection_string(conn_str: str) -> str | None:
         validate_outbound_url(
             f"https://{bracketed}:{port}/",
             allow_private=not cloud,
+            allow_loopback=allow_loopback,
         )
     except ValueError as exc:
         return f"数据库主机不允许访问: {exc}"

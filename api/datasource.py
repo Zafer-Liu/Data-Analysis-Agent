@@ -13,7 +13,7 @@ from urllib.parse import quote
 from flask import Blueprint, has_request_context, request, jsonify
 from werkzeug.utils import secure_filename
 
-from .local_access import is_local_request_trusted
+from .local_access import is_local_execution_allowed, is_local_request_trusted
 from .state import session_manager, datasource_config_manager, check_session_ownership, require_session_ownership
 from data.connector import ExcelDataSource, CSVDataSource, SQLDataSource, GoogleSheetsDataSource, HTTPAPIDataSource
 from data.sources.excel import excel_requires_job, parse_excel_job
@@ -76,8 +76,28 @@ ALLOWED_EXTS = {".xlsx", ".xls", ".csv", ".parquet", ".pdf"}
 _finalize_lock = threading.RLock()
 
 
+_EXECUTABLE_SIGNATURES = (
+    b"\x7fELF",
+    b"\xfe\xed\xfa\xce",
+    b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe",
+    b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe",
+    b"MZ",
+)
+
+
 def _allowed(filename: str) -> bool:
     return Path(filename).suffix.lower() in ALLOWED_EXTS
+
+
+def _has_executable_signature(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(4)
+    except OSError:
+        return False
+    return any(head.startswith(sig) for sig in _EXECUTABLE_SIGNATURES)
 
 
 def _friendly_conn_error(exc: Exception, service: str) -> str:
@@ -300,7 +320,12 @@ def _restore_source(info: dict, *, sid: str = "", user_id: str = ""):
         conn = str(info.get("connection_string") or "")
         if not conn:
             raise ValueError("SQL 连接字符串为空")
-        db_error = validate_database_connection_string(conn)
+        allow_local = (not _is_cloud()) and (is_local_execution_allowed() if has_request_context() else False)
+        db_error = validate_database_connection_string(
+            conn,
+            allow_loopback=allow_local,
+            allow_local_files=allow_local,
+        )
         if db_error:
             raise ValueError(db_error)
         source = SQLDataSource(conn, name)
@@ -461,19 +486,21 @@ def upload_file(sid: str):
         safe_name = (safe_stem or f"upload_{uuid.uuid4().hex[:8]}") + ext
         save_path = upload_dir / f"{sid[:8]}_{uuid.uuid4().hex[:6]}_{safe_name}"
         f.save(str(save_path))
-        register_artifact(save_path, artifact_type="upload", session_id=sid)
         if _is_cloud():
             log.info("[upload] temporary file saved sid=%s ext=%s bytes=%d", sid, ext, save_path.stat().st_size)
         else:
             log.info("[upload] saved → %s  (display: %s)", save_path, display_name)
 
         try:
+            if _has_executable_signature(save_path):
+                raise ValueError("不支持上传可执行或二进制共享库文件")
             large_dataset = ext == ".parquet" or (ext == ".csv" and save_path.stat().st_size > SMALL_CSV_BYTES)
             large_dataset = large_dataset or (ext == ".xlsx" and save_path.stat().st_size > 5 * 1024 * 1024)
             if large_dataset:
                 from .datasets import plan_authorized_file, submit_import_plan
                 plan = plan_authorized_file(sid, save_path, input_name=display_name)
                 submitted = submit_import_plan(sid, plan["plan_id"], idempotency_key="upload:" + save_path.name)
+                register_artifact(save_path, artifact_type="upload", session_id=sid)
                 pending_jobs.append({"id": submitted["job_id"], "type": "dataset_import",
                                      "source_name": display_name, "status": submitted["status"],
                                      "operation_id": submitted["operation_id"]})
@@ -500,6 +527,7 @@ def upload_file(sid: str):
                 source = ExtractedTableDataSource(f"PDF {display_name}", tables)
                 schema = source.get_schema()
                 source_id = sess.add_source(source)
+                register_artifact(save_path, artifact_type="upload", session_id=sid)
                 added.append({"source_id": source_id, "source_name": source.name,
                               "schema_preview": schema})
                 continue
@@ -511,6 +539,7 @@ def upload_file(sid: str):
                     job_type="excel_parse",
                     label=display_name,
                 )
+                register_artifact(save_path, artifact_type="upload", session_id=sid)
                 pending_jobs.append({
                     "id": job_id,
                     "type": "excel_parse",
@@ -522,9 +551,14 @@ def upload_file(sid: str):
             source = CSVDataSource(str(save_path), display_name) if ext == ".csv" else ExcelDataSource(str(save_path), display_name)
             schema = source.get_schema()
             source_id = sess.add_source(source)
+            register_artifact(save_path, artifact_type="upload", session_id=sid)
             added.append({"source_id": source_id, "source_name": display_name,
                           "schema_preview": schema})
         except Exception as exc:
+            try:
+                save_path.unlink(missing_ok=True)
+            except OSError:
+                pass
             if _is_cloud():
                 log.error("[upload] FAILED sid=%s ext=%s error_type=%s", sid, ext, type(exc).__name__)
             else:
@@ -708,6 +742,11 @@ def finalize_upload_job(sid: str, jid: str):
 @bp.post("/api/session/<sid>/connect-db")
 @require_session_ownership
 def connect_db(sid: str):
+    if not _is_cloud() and not is_local_execution_allowed():
+        return jsonify({
+            "error": "该操作仅允许在本机发起",
+            "code": "local_request_required",
+        }), 403
     d = request.json or {}
     conn_str     = (d.get("connection_string") or "").strip()
     display_name = (d.get("name") or "").strip()
@@ -718,7 +757,12 @@ def connect_db(sid: str):
     if not conn_str:
         return jsonify({"error": "连接字符串不能为空"}), 400
     conn_str = _encode_db_password(conn_str)
-    db_error = validate_database_connection_string(conn_str)
+    allow_local = (not _is_cloud()) and is_local_execution_allowed()
+    db_error = validate_database_connection_string(
+        conn_str,
+        allow_loopback=allow_local,
+        allow_local_files=allow_local,
+    )
     if db_error:
         return jsonify({"error": db_error}), 400
     try:
