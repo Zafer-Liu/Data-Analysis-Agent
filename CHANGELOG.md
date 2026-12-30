@@ -2,6 +2,12 @@
 
 All notable changes to Business Analytics Agent are documented in this file.
 
+## [1.8.4](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.8.3...v1.8.4) (2026-12-30)
+
+### Bug Fixes
+
+* **security:** enforce local execution guards and block self-app SSRF ([f077831](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/f0778316a566ef4ae34e9cf6b265158ebe322a24))
+
 ## [1.8.3](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.8.2...v1.8.3) (2026-12-29)
 
 ### Bug Fixes

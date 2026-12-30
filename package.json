@@ -1,7 +1,7 @@
 {
   "name": "data-analysis-agent-frontend",
   "private": true,
-  "version": "1.8.3",
+  "version": "1.8.4",
   "type": "module",
   "packageManager": "pnpm@11.7.0",
   "engines": {
