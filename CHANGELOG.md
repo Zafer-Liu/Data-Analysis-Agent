@@ -2,6 +2,12 @@
 
 All notable changes to Business Analytics Agent are documented in this file.
 
+## [1.8.7](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.8.6...v1.8.7) (2027-01-02)
+
+### Bug Fixes
+
+* **security:** isolate chart rendering and restrict local workspace access ([cb30731](https://github.com/Zafer-Liu/Data-Analysis-Agent/commit/cb30731a3f79dab1f2e31c2964f402f47ff4da9b))
+
 ## [1.8.6](https://github.com/Zafer-Liu/Data-Analysis-Agent/compare/v1.8.5...v1.8.6) (2026-12-30)
 
 ### Bug Fixes
