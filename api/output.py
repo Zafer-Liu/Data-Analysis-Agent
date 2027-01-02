@@ -22,6 +22,11 @@ bp = Blueprint("output", __name__)
 _EXPORT_DIR = str(content_data_path("outputs", "exports"))
 
 
+def remote_export_dir(sid: str) -> Path:
+    """Token-only exports must never share a filename namespace with local files."""
+    return Path(_EXPORT_DIR) / "remote" / hashlib.sha256(sid.encode("utf-8")).hexdigest()
+
+
 def cloud_export_owner_dir(user_id: str) -> Path:
     """Per-user export directory (hash of the user id) used in cloud mode.
 
@@ -188,8 +193,17 @@ def download_export(filename: str):
             if requested_workspace not in allowed_workspaces:
                 abort(403)
 
+    from .local_access import is_restricted_remote_request
     if cloud:
         filepath = _resolve_cloud_export(sid, owner_user_id, filename)
+    elif is_restricted_remote_request():
+        if not sid or not check_session_ownership(sid)[0] or request.args.get("workspace_id"):
+            abort(403)
+        root = remote_export_dir(sid)
+        if Path(filename).name != filename or re.search(r'[\\/:\x00]', filename):
+            abort(404)
+        path = root / filename
+        filepath = str(path) if path.resolve() == path and path.is_file() else None
     else:
         filepath = _resolve_filepath(filename)
     if filepath is None:

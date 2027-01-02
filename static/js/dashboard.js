@@ -424,49 +424,14 @@
   function buildErrorHTML(msg) {
     return `<div class="widget-error"><div class="widget-error-icon">⚠️</div><div class="widget-error-msg">${esc(msg)}</div></div>`;
   }
-  function fitWidgetChart(iframe) {
-    const doc = iframe.contentDocument;
-    if (!doc?.body) return;
-
-    // Saved chart documents hide overflow. Keep fixed-size and multi-plot
-    // charts reachable by scrolling when a tile is smaller than their content.
-    doc.documentElement.style.setProperty("overflow", "auto", "important");
-    doc.body.style.setProperty("overflow", "visible", "important");
-
-    const plots = doc.querySelectorAll(".plotly-graph-div");
-    if (plots.length !== 1) return;
-    const plot = plots[0];
-    const wrap = plot.closest(".chart-wrap");
-    const container = plot.parentElement;
-    // Plotly can store an explicit size on the container around the graph div.
-    if (!wrap || container.style.width !== "100%" || container.style.height !== "100%" ||
-        plot.style.width !== "100%" || plot.style.height !== "100%") return;
-
-    // The tile supplies its own heading. Give the responsive plot the frame
-    // height, while preserving a readable minimum in very short tiles.
-    wrap.classList.add("dashboard-chart-fit");
-    const style = doc.createElement("style");
-    style.textContent = `
-      .dashboard-chart-fit { margin: 0 !important; padding: 0; }
-      .dashboard-chart-fit > h1, .dashboard-chart-fit > .subtitle { display: none; }
-      .dashboard-chart-fit .plotly-graph-div { height: 100vh !important; min-height: 240px !important; }
-    `;
-    doc.head.appendChild(style);
-    const plotly = iframe.contentWindow?.Plotly;
-    if (plotly?.Plots?.resize && plot.classList.contains("js-plotly-plot")) {
-      plotly.Plots.resize(plot).catch(() => {});
-    }
-  }
-
   function renderWidgetChart(body, chartId) {
     const iframe = document.createElement("iframe");
     iframe.className = "widget-iframe";
     iframe.loading = "lazy";
     iframe.title = T.chart_iframe_title;
-    iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
+    iframe.setAttribute("sandbox", "allow-scripts");
     iframe.referrerPolicy = "no-referrer";
-    iframe.addEventListener("load", () => fitWidgetChart(iframe));
-    iframe.src = `/api/chart/${encodeURIComponent(chartId)}`;
+    iframe.src = `/api/chart/${encodeURIComponent(chartId)}?view=dashboard`;
     body.replaceChildren(iframe);
   }
 
@@ -590,7 +555,7 @@
     }
     document.getElementById("fs-title").textContent = title;
     document.getElementById("fs-body").innerHTML =
-      `<iframe src="/api/chart/${esc(chartId)}" title="${esc(title || T.chart_iframe_title)}" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer"></iframe>`;
+      `<iframe src="/api/chart/${encodeURIComponent(chartId)}" title="${esc(title || T.chart_iframe_title)}" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>`;
     fs.style.display = "flex";
     document.body.style.overflow = "hidden";
   }

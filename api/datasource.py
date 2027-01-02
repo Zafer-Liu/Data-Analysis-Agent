@@ -13,8 +13,11 @@ from urllib.parse import quote
 from flask import Blueprint, has_request_context, request, jsonify
 from werkzeug.utils import secure_filename
 
-from .local_access import is_local_execution_allowed, is_local_request_trusted
-from .state import session_manager, datasource_config_manager, check_session_ownership, require_session_ownership
+from .local_access import is_local_execution_allowed, is_local_request_trusted, require_local_execution
+from .state import (
+    session_manager, datasource_config_manager, check_session_ownership, require_session_ownership,
+    workspace_manager,
+)
 from data.connector import ExcelDataSource, CSVDataSource, SQLDataSource, GoogleSheetsDataSource, HTTPAPIDataSource
 from data.sources.excel import excel_requires_job, parse_excel_job
 from data.sources.csv import SMALL_CSV_BYTES
@@ -198,8 +201,42 @@ def _safe_stem(name: str) -> str:
     return name or "data_warehouse"
 
 
-def _warehouse_file(filename: str, user_id: str = "") -> Path:
-    return _scoped_dir(_BASE_WAREHOUSE_DIR, user_id) / Path(filename).name
+def _warehouse_file(filename: str, user_id: str = "") -> Path | None:
+    if filename != Path(filename).name or not filename.endswith(".json") or ":" in filename:
+        return None
+    path = _scoped_dir(_BASE_WAREHOUSE_DIR, user_id) / filename
+    try:
+        return _regular_restore_file(path)
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _regular_restore_file(path: Path) -> Path:
+    """Reject indirect references even when their names are inside a trusted root."""
+    if not path.is_absolute() or ".." in path.parts or path.resolve() != path:
+        raise PermissionError("不允许从链接或目录外恢复数据源")
+    if not path.is_file():
+        raise FileNotFoundError("数据源文件不存在")
+    if path.stat().st_nlink != 1:
+        raise PermissionError("不允许从硬链接恢复数据源")
+    return path
+
+
+def _restore_file_path(value, *, sid: str = "", excel: bool = False) -> Path:
+    """Only restore uploads or data files in this session's current mount."""
+    path = Path(str(value or ""))
+    suffixes = (".xls", ".xlsx") if excel else (".csv", ".csv.gz", ".parquet")
+    if not path.name.lower().endswith(suffixes) or ":" in path.name:
+        raise PermissionError("不支持恢复此类型的数据源")
+    if path.parent != _BASE_UPLOAD_DIR:
+        runtime = workspace_manager.get(sid) if sid else None
+        if (
+            not runtime or not path.is_relative_to(runtime.workdir)
+            or any(part.startswith(".") for part in path.relative_to(runtime.workdir).parts)
+            or not runtime.is_path_allowed(path)
+        ):
+            raise PermissionError("数据源不在上传目录或当前挂载的工作目录内")
+    return _regular_restore_file(path)
 
 
 def _serialize_source(entry: dict, active_ids: set[str]) -> dict | None:
@@ -271,6 +308,9 @@ def _serialize_source(entry: dict, active_ids: set[str]) -> dict | None:
 
 
 def _restore_source(info: dict, *, sid: str = "", user_id: str = ""):
+    # Saved sessions also call this helper directly, outside the warehouse route.
+    if not has_request_context() or not is_local_execution_allowed():
+        raise PermissionError("数据源恢复仅允许在本机发起")
     kind = str(info.get("kind") or "")
     name = str(info.get("name") or "").strip()
     if kind == "dataset":
@@ -304,18 +344,24 @@ def _restore_source(info: dict, *, sid: str = "", user_id: str = ""):
             raise
         return source
     if kind == "csv":
-        file_path = str(info.get("file_path") or "")
-        if not Path(file_path).is_file():
-            raise FileNotFoundError(file_path or "CSV 文件不存在")
-        return CSVDataSource(file_path, name or Path(file_path).name)
+        path = _restore_file_path(info.get("file_path"), sid=sid)
+        return CSVDataSource(str(path), name or path.name)
     if kind == "excel":
-        file_path = str(info.get("file_path") or "")
-        if not Path(file_path).is_file():
-            raise FileNotFoundError(file_path or "Excel 文件不存在")
-        db_path = str(info.get("db_path") or "")
-        if db_path and Path(db_path).is_file():
-            return ExcelDataSource.from_database(file_path, name or Path(file_path).name, db_path)
-        return ExcelDataSource(file_path, name or Path(file_path).name)
+        path = _restore_file_path(info.get("file_path"), sid=sid, excel=True)
+        if info.get("db_path"):
+            db = Path(str(info["db_path"]))
+            if db.parent != _BASE_UPLOAD_DIR / ".parsed_excel" or db.suffix != ".duckdb" or ":" in db.name:
+                raise PermissionError("仅允许恢复应用解析生成的 Excel 数据库")
+            try:
+                db = _regular_restore_file(db)
+            except FileNotFoundError:
+                pass  # A stale cache can be rebuilt from the authorized workbook.
+            else:
+                # Snapshot sidecars carry paths of their own. Restore those via
+                # the scoped dataset branch, or rebuild from the workbook here.
+                if not Path(str(db) + ".dataset.json").exists():
+                    return ExcelDataSource.from_database(str(path), name or path.name, str(db))
+        return ExcelDataSource(str(path), name or path.name)
     if kind == "sql":
         conn = str(info.get("connection_string") or "")
         if not conn:
@@ -368,17 +414,21 @@ def _restore_source(info: dict, *, sid: str = "", user_id: str = ""):
         source._feishu_table_id = table_id
         return source
     if kind == "workspace_persistent":
-        db_path = str(info.get("db_path") or "")
-        if not Path(db_path).is_file():
-            raise FileNotFoundError(db_path or "工作目录 DuckDB 不存在")
-        return WorkspacePersistentSource(db_path, name or "工作目录")
+        runtime = workspace_manager.get(sid) if sid else None
+        db = Path(str(info.get("db_path") or ""))
+        if not runtime or db != runtime.db_path or not db.is_relative_to(runtime.workdir):
+            raise PermissionError("仅允许恢复当前会话已挂载的工作目录数据库")
+        return WorkspacePersistentSource(
+            str(_regular_restore_file(db)), name or "工作目录",
+            db_lock=runtime.db_lock, workspace_id=runtime.workspace_id,
+        )
     raise ValueError(f"不支持的数据源类型：{kind or 'unknown'}")
 
 
 def _list_warehouses(user_id: str = "") -> list[dict]:
     warehouse_dir = _scoped_dir(_BASE_WAREHOUSE_DIR, user_id)
     files = sorted(
-        warehouse_dir.glob("*.json"),
+        (p for p in warehouse_dir.glob("*.json") if _warehouse_file(p.name, user_id) is not None),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
@@ -440,9 +490,8 @@ def _save_current_warehouse(sess, sid: str, name: str, *, autosaved: bool = Fals
 
 
 def _autosave_uploaded_warehouse(sess, sid: str, source_names: list[str], user_id: str = "") -> dict | None:
-    if _is_cloud():
-        # Browser-local file blobs plus conversation snapshots are the durable
-        # restore source in managed Web mode.
+    if not has_request_context() or not is_local_execution_allowed():
+        # Remote uploads must not create local restore configurations.
         return None
     if not source_names:
         return None
@@ -796,12 +845,14 @@ def list_sources(sid: str):
 
 
 @bp.get("/api/data-warehouses")
+@require_local_execution
 def list_data_warehouses():
-    """List saved data warehouse snapshots (user-scoped in cloud mode)."""
+    """List locally saved data warehouse snapshots."""
     return jsonify(_list_warehouses(user_id=_resolve_user_id()))
 
 
 @bp.post("/api/session/<sid>/data-warehouse/save")
+@require_local_execution
 @require_session_ownership
 def save_data_warehouse(sid: str):
     """Save the current session's connected data sources as a reusable warehouse."""
@@ -824,6 +875,7 @@ def save_data_warehouse(sid: str):
 
 
 @bp.post("/api/session/<sid>/data-warehouse/load")
+@require_local_execution
 @require_session_ownership
 def load_data_warehouse(sid: str):
     """Replace current session data sources with a saved warehouse snapshot."""
@@ -832,7 +884,7 @@ def load_data_warehouse(sid: str):
         return jsonify({"error": "未指定数据仓库文件"}), 400
     user_id = _resolve_user_id()
     path = _warehouse_file(filename, user_id=user_id)
-    if not path.exists() or path.suffix != ".json":
+    if path is None:
         return jsonify({"error": "数据仓库不存在"}), 404
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -870,9 +922,10 @@ def load_data_warehouse(sid: str):
 
 
 @bp.delete("/api/data-warehouses/<filename>")
+@require_local_execution
 def delete_data_warehouse(filename: str):
     path = _warehouse_file(filename, user_id=_resolve_user_id())
-    if not path.exists() or path.suffix != ".json":
+    if path is None:
         return jsonify({"error": "数据仓库不存在"}), 404
     path.unlink()
     return jsonify({"ok": True})

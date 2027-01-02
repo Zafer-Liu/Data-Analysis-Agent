@@ -31,6 +31,14 @@ _COMMON_SKIP_DIRS = {
     "__pycache__", ".venv", "node_modules",
 }
 
+# Application-owned state is not a file delivery target. In particular, chart
+# HTML and ownership sidecars must only be written by the chart store.
+_INTERNAL_OUTPUT_DIRS = frozenset({
+    "session", "datawarehouse", "lifecycle", "charts", "dashboard", "workspaces",
+    "jobs", "workflow_sessions", "teams", "tool_results", "evidence_claims",
+    "remote_training", "log",
+})
+
 
 @dataclass(frozen=True)
 class SystemRootPolicy:
@@ -164,11 +172,24 @@ class SystemWorkspace:
         if raw.is_absolute():
             raise ValueError("system workspace paths must be virtual, not absolute")
         try:
+            root = policy.path.resolve()
             resolved = (policy.path / raw).resolve(strict=False)
-            resolved.relative_to(policy.path.resolve())
+            parts = resolved.relative_to(root).parts
         except (OSError, RuntimeError, ValueError) as exc:
             raise ValueError("path must stay inside the system workspace root") from exc
-        relative_parts = {part.lower() for part in resolved.relative_to(policy.path.resolve()).parts}
+        if write and policy.name == "outputs":
+            if root != policy.path:
+                raise ValueError("redirected output roots are not writable")
+            # Check the canonical target (including aliases via links and '..')
+            # and the requested path. Windows treats trailing spaces/dots and
+            # alternate data streams as aliases of the same file.
+            for path_parts in (raw.parts, parts):
+                if (not path_parts or path_parts[0].rstrip(" .").casefold() in _INTERNAL_OUTPUT_DIRS
+                        or any(":" in part or part.endswith((".", " ")) for part in path_parts)):
+                    raise ValueError("internal output paths are not writable")
+            if resolved.is_file() and resolved.stat().st_nlink > 1:
+                raise ValueError("linked output files are not writable")
+        relative_parts = {part.lower() for part in parts}
         blocked = _COMMON_SKIP_DIRS | {item.lower() for item in policy.skip_dirs}
         if relative_parts & blocked or any(part.startswith(".") for part in relative_parts):
             raise ValueError("path is hidden by the system workspace policy")

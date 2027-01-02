@@ -54,6 +54,23 @@ def _catalog(runtime):
                           session_id='', workspace_id=str(runtime.workspace_id))
 
 
+def _snapshot_directories(workspace_id):
+    """Grant only application-owned snapshots, never paths supplied by a DB view.
+
+    Existing small-file views use the local default catalog. Background imports
+    use the workspace catalog. Both can gain new shards while this owner is live.
+    """
+    from data.dataset_catalog import catalog_directory
+    from data.dataset_manifest import safe_snapshot_root
+    roots = []
+    for wid in {'', str(workspace_id)}:
+        scope = {'owner_id': 'local-default', 'session_id': '', 'workspace_id': wid}
+        directory = catalog_directory(scope) / 'snapshots'
+        directory.mkdir(exist_ok=True)
+        roots.append(safe_snapshot_root(directory))
+    return tuple(roots)
+
+
 def _install_snapshot(owner, handle, *, old_tables=(), file_key='', file_hash='', cancel=None, expected_snapshot=Ellipsis):
     from data.dataset_snapshot import check_cancel
     manifest = validate_manifest(handle.manifest, root=handle.root, verify_files=True)
@@ -106,7 +123,8 @@ def _workspace_import(ctx, runtime, file_path, table_name, file_key, file_hash, 
     ctx.check_canceled()
     options = {'table_name': _clean_identifier(table_name)}
     catalog = _catalog(runtime)
-    with runtime.db_lock, WorkspaceDBOwner(runtime.db_path) as owner:
+    snapshot_dirs = _snapshot_directories(runtime.workspace_id)
+    with runtime.db_lock, WorkspaceDBOwner(runtime.db_path, trusted_snapshot_dirs=snapshot_dirs) as owner:
         def prior(conn):
             exists = conn.execute("SELECT 1 FROM information_schema.tables WHERE table_name='_baa_dataset_mounts'").fetchone()
             row = conn.execute('SELECT payload FROM _baa_dataset_mounts WHERE file_key=?', [file_key]).fetchone() if exists else None
@@ -120,7 +138,7 @@ def _workspace_import(ctx, runtime, file_path, table_name, file_key, file_hash, 
         if file_hash and source.manifest['source']['sha256'] != file_hash:
             raise ValueError('dataset_changed: workspace file changed after selection')
         # The heavy process has really exited before opening this owner facade.
-        with runtime.db_lock, WorkspaceDBOwner(runtime.db_path) as owner:
+        with runtime.db_lock, WorkspaceDBOwner(runtime.db_path, trusted_snapshot_dirs=snapshot_dirs) as owner:
             record = _install_snapshot(owner, source.handle, old_tables=old_tables or [], file_key=file_key,
                                        file_hash=file_hash, cancel=ctx.is_canceled, expected_snapshot=expected_snapshot)
             registry = runtime.load_registry()
@@ -155,16 +173,26 @@ def parse_workspace_excel_job(ctx, runtime, file_path: str, base_table_name: str
 
 
 class WorkspacePersistentSource(DataSource):
-    def __init__(self, db_path: str, display_name='工作目录', db_lock=None):
+    def __init__(self, db_path: str, display_name='工作目录', db_lock=None, *, workspace_id=''):
         self.name, self.file_path = display_name, db_path
         self._db_path = Path(db_path)
         self._db_lock = db_lock or threading.RLock()
         self._shadow_lock = threading.RLock()
         self._shadow_conn = None
-        self._owner = WorkspaceDBOwner(db_path)
+        self._snapshot_dirs = _snapshot_directories(workspace_id)
+        self._owner = WorkspaceDBOwner(db_path, trusted_snapshot_dirs=self._snapshot_dirs)
         self._conn = _OwnerConnection(self._owner)
         self._closed = False
         self.reconcile_mounts()
+
+    def _mount_handle(self, record):
+        # Python also pins shards directly. Never follow arbitrary roots stored
+        # inside a database, even with DuckDB external access disabled.
+        raw = record['dataset_handle']
+        root = Path(raw['root'])
+        if root.parent not in self._snapshot_dirs or root.name != raw['manifest']['snapshot_id']:
+            raise PermissionError('Workspace snapshot is outside the authorized catalog')
+        return DatasetHandle.from_dict(raw)
 
     def reconcile_mounts(self, runtime=None):
         def load(conn):
@@ -194,7 +222,7 @@ class WorkspacePersistentSource(DataSource):
                 exists = conn.execute("SELECT 1 FROM information_schema.tables WHERE table_name='_baa_dataset_mounts'").fetchone()
                 records = [json.loads(r[0]) for r in conn.execute('SELECT payload FROM _baa_dataset_mounts').fetchall()] if exists else []
                 for record in records:
-                    handle = DatasetHandle.from_dict(record['dataset_handle'])
+                    handle = self._mount_handle(record)
                     for table in handle.manifest['tables']:
                         tree = validate_snapshot_query(f'SELECT * FROM {quote_identifier(table["name"])}', [table['name']])
                         validate_snapshot_precision(tree, [table])
@@ -459,7 +487,7 @@ class WorkspacePersistentSource(DataSource):
                         pinned, table_metadata = [], []
                         input_bytes = 0
                         for record in records:
-                            handle = DatasetHandle.from_dict(record['dataset_handle'])
+                            handle = self._mount_handle(record)
                             validate_snapshot_precision(tree, handle.manifest['tables'])
                             table_metadata.extend(handle.manifest['tables'])
                             input_bytes += sum(f['size_bytes'] for f in handle.manifest['files'])

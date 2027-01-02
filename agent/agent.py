@@ -73,7 +73,7 @@ from .tools.results import (
 )
 from .query_delivery import DELIVERY_TOOLS, QueryDelivery, requested_outputs
 from .tools.parallel import should_parallelize_batch
-from .tools.registry import ToolSpec
+from .tools.registry import BUILTIN_TOOL_REGISTRY, ToolSpec
 from .tools.mcp_tables import MCPIntake
 from .number_audit import (
     NUMBER_EVIDENCE_TOOLS,
@@ -88,6 +88,8 @@ from .tools.workspace import (
     WorkspaceToolService,
     structured_output,
 )
+from .tools.workspace.files import workspace_local_execution_allowed
+from infrastructure.paths import is_cloud_managed_runtime
 from .acquisition import AcquisitionRoute
 from .web_intent import WEB_TOOLS, denied_web_tools, web_intent
 from .tools.web import browse_webpage
@@ -161,6 +163,9 @@ log = logging.getLogger(__name__)
 _CURRENT_EXECUTION = ContextVar("baa_current_execution", default=None)
 _CURRENT_INVOCATION_POLICY = ContextVar("baa_current_invocation_policy", default=None)
 _CURRENT_TURN_STATE = ContextVar("baa_current_turn_state", default=None)
+_WORKSPACE_TOOLS = DELIVERY_TOOLS | frozenset(
+    name for name in BUILTIN_TOOL_REGISTRY.names() if name.startswith("workspace_")
+)
 
 
 def _artifact_identity(item):
@@ -948,7 +953,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         review_population_scope: bool = False,
         local_execution_allowed: bool = False,
     ):
-        self._local_execution_allowed = bool(local_execution_allowed)
+        self._local_execution_allowed = workspace_local_execution_allowed(local_execution_allowed)
         self._guide_query_finish = guide_query_finish
         self._review_numeric_output = review_numeric_output
         self._review_population_scope = review_population_scope
@@ -1002,14 +1007,14 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         self._session_chart_ids: List[str] = session_chart_ids if session_chart_ids is not None else []
         self.ppt_color_scheme: str = color_scheme
         self._session_id: str = session_id
-        # C5: freeze workspace identity at Agent creation.  ``None`` keeps
-        # compatibility with direct/test construction by snapshotting the
-        # current session binding exactly once; an explicit empty string means
-        # this turn was created without a mounted user workspace.
-        self._workspace_id: str = (
-            str(workspace_manager.workspace_id_for_session(session_id) or "")
-            if workspace_id is None else str(workspace_id or "")
-        )
+        # Freeze a mount only for a locally authorized turn. A session ID or
+        # a supplied workspace ID never grants access to a previous binding.
+        self._workspace_id = ""
+        if self._local_execution_allowed:
+            self._workspace_id = (
+                str(workspace_manager.workspace_id_for_session(session_id) or "")
+                if workspace_id is None else str(workspace_id or "")
+            )
         self._user_id: str = str(user_id or "").strip()[:200]
         self._knowledge_allowed_this_turn: bool = False
         self._job_runner = job_runner
@@ -1063,6 +1068,20 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             return configured
         return self._build_invocation_policy()
 
+    def _denied_workspace_tools(self) -> frozenset[str]:
+        if getattr(self, "_local_execution_allowed", False):
+            return frozenset()
+        if is_cloud_managed_runtime() and getattr(self, "_user_id", ""):
+            # Hosted file tools resolve only the account's scoped system roots.
+            return frozenset({"workspace_bash"})
+        return _WORKSPACE_TOOLS
+
+    def _workspace_files(self) -> WorkspaceToolService:
+        return WorkspaceToolService(
+            self._session_id, workspace_id=self._workspace_id,
+            local_execution_allowed=self._local_execution_allowed,
+        )
+
     def _build_invocation_policy(
         self, *, activation=None, trusted_skill="", skill_allowed_tools=None,
         user_message="", discovered_tools=(), teams_enabled=False, allowed_mcp_tools=(),
@@ -1076,23 +1095,36 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             command_name=activation.command_name, internal_action=activation.internal_action,
         )
         parent = getattr(self, "_tool_invocation_policy", None)
+        denied_workspace = self._denied_workspace_tools()
+        has_data = bool(getattr(self, "_all_sources", ()) or getattr(self, "data_source", None))
+        # Query and chart tools also require a runtime. A session data engine
+        # is sufficient for those, but never authorizes workspace access.
+        has_runtime = (
+            has_data or getattr(self, "_job_runner", None) is not None
+            or "workspace_status" not in denied_workspace
+        )
+        explicit = frozenset(requested) | frozenset(getattr(self, "_explicit_request_tools", ()))
         return ToolInvocationPolicy(
             activation=trusted_activation, trusted_skill=trusted_skill,
             skill_allowed_tools=(frozenset(skill_allowed_tools) if skill_allowed_tools is not None else None),
-            discovered_tools=(frozenset(discovered_tools or ()) - WEB_TOOLS) | requested,
-            denied_tools=denied_web_tools(user_message) | blocked_tools,
-            has_data_source=bool(getattr(self, "_all_sources", ()) or getattr(self, "data_source", None)),
+            discovered_tools=((frozenset(discovered_tools or ()) - WEB_TOOLS) | requested) - denied_workspace,
+            denied_tools=denied_web_tools(user_message) | blocked_tools | denied_workspace,
+            has_data_source=has_data,
             has_workspace=self._workspace_runtime() is not None,
-            has_runtime=True, teams_enabled=teams_enabled,
+            has_runtime=has_runtime, teams_enabled=teams_enabled,
             allowed_mcp_tools=frozenset(allowed_mcp_tools or ()),
             mcp_specs=mcp_specs if mcp_specs is not None else getattr(self, "_mcp_tool_specs", None),
-            explicit_request_tools=frozenset(requested) | frozenset(getattr(self, "_explicit_request_tools", ())),
-            workflow_approved_tools=frozenset(getattr(self, "_workflow_approved_tools", ())),
+            explicit_request_tools=explicit - denied_workspace,
+            workflow_approved_tools=frozenset(getattr(self, "_workflow_approved_tools", ())) - denied_workspace,
             parent=parent,
         )
 
     def _authorize_tool(self, name, args=None, *, policy=None):
         self._execution_checkpoint()
+        # Delegates and workflows can supply a policy instead of building one.
+        # Neither their grants nor a model argument can override this boundary.
+        if str(name or "").strip() in self._denied_workspace_tools():
+            raise ToolAuthorizationError(name, "local_request_required", "workspace tools require local execution")
         return authorize_tool_invocation(name, args, policy=policy or self._invocation_policy())
 
     def _checked_model_create(self, *args, **kwargs):
@@ -1593,7 +1625,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         from agent.teams.model_policy import resolve_profile_model
 
         profile = member.get("profile") or {}
-        capabilities = set(DELEGATED_READ_TOOLS) | {"read_tool_result"}
+        capabilities = (set(DELEGATED_READ_TOOLS) | {"read_tool_result"}) - self._denied_workspace_tools()
         if allow_write_tools:
             capabilities.add("clean_data")
         if allowed_tools is not None:
@@ -1941,7 +1973,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                     authorization = self._workspace_path_authorization()
                     validation = _validate_tool_args(
                         tool_name, tool_args,
-                        allowed_roots=[] if self._workspace_id and authorization is None else None,
+                        allowed_roots=self._sql_fallback_roots(),
                         workspace_authorization=authorization,
                     )
                     if validation:
@@ -2243,7 +2275,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
     ) -> list[dict]:
         from agent.teams.profiles import DELEGATED_READ_TOOLS
 
-        allowed = set(DELEGATED_READ_TOOLS) | {"read_tool_result"}
+        allowed = (set(DELEGATED_READ_TOOLS) | {"read_tool_result"}) - self._denied_workspace_tools()
         if allow_write_tools:
             allowed.add("clean_data")
         schemas = [
@@ -2286,7 +2318,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             return f"ERROR: Unauthorized {'read-only ' if not allow_write_tools else ''}delegated tool [{name}]: {exc}"
         authorization = self._workspace_path_authorization()
         validation = _validate_tool_args(
-            name, args, allowed_roots=[] if self._workspace_id and authorization is None else None,
+            name, args, allowed_roots=self._sql_fallback_roots(),
             workspace_authorization=authorization,
         )
         if validation:
@@ -2297,7 +2329,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             if name == "workspace_status":
                 return self._tool_workspace_status()
             if name.startswith("workspace_"):
-                ws_tools = WorkspaceToolService(self._session_id, workspace_id=self._workspace_id)
+                ws_tools = self._workspace_files()
                 if name == "workspace_glob":
                     return json.dumps(ws_tools.glob(
                         args.get("pattern", "**/*"),
@@ -2381,13 +2413,20 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
     def _workspace_runtime(self):
         """Resolve only the runtime frozen for this Agent turn (C5)."""
         workspace_id = getattr(self, "_workspace_id", "")
-        if not workspace_id:
+        if not workspace_id or not getattr(self, "_local_execution_allowed", False):
             return None
         return workspace_manager.get_by_workspace(workspace_id)
 
     def _workspace_path_authorization(self):
         """Return the SQL sandbox capability for this Agent's fixed Workspace."""
+        if not getattr(self, "_local_execution_allowed", False):
+            return None
         return workspace_manager.path_authorization(self._workspace_id)
+
+    def _sql_fallback_roots(self):
+        # None opts into the legacy local uploads/Information defaults. Only
+        # an authorized, unmounted local turn may use those defaults.
+        return None if getattr(self, "_local_execution_allowed", False) and not self._workspace_id else []
 
     def _run_as_job(self, fn, job_type: str, label: str = ""):
         """Submit ``fn(ctx)`` and bridge its persisted events into Agent output.
@@ -2544,7 +2583,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         try:
             runtime = self._workspace_runtime()
             result = {
-                "system_workspace": workspace_manager.system_status(user_id=getattr(self, "_user_id", "")),
+                "system_workspace": self._workspace_files().system_status(),
                 "user_workspace": {"mounted": runtime is not None},
                 "usage": (
                     "When a user workspace is mounted, omit path (or use workspace://user) to search it first. "
@@ -2873,6 +2912,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
         _requested_tools = (
             set(skill_activation.requested_tools) if skill_activation else set()
         )
+        _denied_workspace = self._denied_workspace_tools()
         _workspace_available = self._workspace_runtime() is not None
         _CURRENT_INVOCATION_POLICY.set((id(self), self._build_invocation_policy(
             activation=activation, trusted_skill=trusted_skill_name,
@@ -2937,7 +2977,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             has_data_source=_has_sources,
             source_count=len(self._all_sources),
             has_workspace=_workspace_available,
-            needs_workspace=(
+            needs_workspace="workspace_status" not in _denied_workspace and (
                 bool(_requested_tools.intersection({
                     "workspace_status", "workspace_glob", "workspace_grep",
                     "workspace_read_file",
@@ -3061,7 +3101,10 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
             except ToolAuthorizationError:
                 pass
             else:
-                _delivery = QueryDelivery(_targets, self._session_id, self._workspace_id)
+                _delivery = QueryDelivery(
+                    _targets, self._session_id, self._workspace_id,
+                    local_execution_allowed=self._local_execution_allowed,
+                )
                 _delivery_keep = _keep
                 system += '\n\n' + _delivery.prompt()
         _sql_review_mode = getattr(self, "_sql_review_mode", "") if _has_sources else ""
@@ -3519,8 +3562,9 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                 include_mcp=bool(_selected_mcp), allowed_mcp_tools=frozenset(_selected_mcp),
                 preserve_tools=_delivery_keep,
             )
-            if _delivery is None:
-                _available_tools = [t for t in _available_tools if t['function']['name'] not in DELIVERY_TOOLS]
+            _hidden_tools = _denied_workspace if _delivery is not None else _denied_workspace | DELIVERY_TOOLS
+            if _hidden_tools:
+                _available_tools = [t for t in _available_tools if t['function']['name'] not in _hidden_tools]
             if trusted_skill_name != _last_unavailable_skill:
                 _unavailable_tool_names.clear()
                 _denied_tool_counts.clear()
@@ -4249,7 +4293,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                     _workspace_auth = self._workspace_path_authorization()
                     # A fixed but unavailable Workspace must fail closed instead
                     # of silently falling back to global uploads/Information.
-                    _allowed_roots = [] if self._workspace_id and _workspace_auth is None else None
+                    _allowed_roots = self._sql_fallback_roots()
                     # Structured SQL validation for the UI badge (passed/failed/degraded).
                     # Computed before the blocking _validate_tool_args so both paths can surface it.
                     _sql_dialect = self._query_dialect_for_sql(str(args.get("sql") or "")) if name in _SQL_TOOLS else "duckdb"
@@ -4958,11 +5002,7 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                     _guard_error = _validate_tool_args(
                                         "query_data",
                                         {"sql": _wsql},
-                                        allowed_roots=(
-                                            [] if self._workspace_id
-                                            and self._workspace_path_authorization() is None
-                                            else None
-                                        ),
+                                        allowed_roots=self._sql_fallback_roots(),
                                         workspace_authorization=self._workspace_path_authorization(),
                                     )
                                     if _guard_error:
@@ -5212,10 +5252,16 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                     "No connected MCP tool matched this query."
                                 ),
                             }
-                        elif name.startswith("workspace_"):
-                            ws_tools = WorkspaceToolService(
+                        elif name == "workspace_bash":
+                            tool_result = WorkspaceBashService(
                                 self._session_id, workspace_id=self._workspace_id,
+                                local_execution_allowed=self._local_execution_allowed,
+                            ).execute(
+                                args.get("command", ""), args.get("timeout", 30),
+                                confirm=_as_bool_arg(args.get("confirm", False)),
                             )
+                        elif name.startswith("workspace_"):
+                            ws_tools = self._workspace_files()
                             if name == "workspace_glob":
                                 tool_result = ws_tools.glob(
                                     args.get("pattern", "**/*"), args.get("path", ""),
@@ -5247,13 +5293,6 @@ class BusinessAgent(DataToolsMixin, ExportToolsMixin):
                                 tool_result = ws_tools.move_file(
                                     args.get("source_path", ""), args.get("destination_path", ""),
                                     confirm_overwrite=_as_bool_arg(args.get("confirm_overwrite", False)),
-                                )
-                            elif name == "workspace_bash":
-                                tool_result = WorkspaceBashService(
-                                    self._session_id, workspace_id=self._workspace_id,
-                                ).execute(
-                                    args.get("command", ""), args.get("timeout", 30),
-                                    confirm=_as_bool_arg(args.get("confirm", False)),
                                 )
                             else:
                                 tool_result = "Unknown workspace tool"

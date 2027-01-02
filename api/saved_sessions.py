@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from flask import Blueprint, request, jsonify
 
+from .local_access import guard_local_state
 from .state import session_manager, config_manager, require_session_ownership
 from data.connector import ExcelDataSource, CSVDataSource
 from data.session import DISCOVERED_TOOL_TTL_TURNS, MAX_ACTIVE_DISCOVERED_TOOLS
@@ -21,6 +22,7 @@ from infrastructure.paths import content_data_path
 log = logging.getLogger(__name__)
 
 bp = Blueprint("saved_sessions", __name__)
+bp.before_request(guard_local_state)
 
 SAVE_DIR = content_data_path("outputs", "Session")
 
@@ -296,7 +298,7 @@ def _restore_files(sess, info: dict | None) -> int:
     from .auth import is_desktop_client, run_mode
     files = (info or {}).get('active_files')
     if not (is_desktop_client() and run_mode() == 'local' and isinstance(files, list) and files):
-        sess.data_source = _restore_ds(info)
+        sess.data_source = _restore_ds(info, sid=sess.session_id)
         return 0
 
     from .datasource import _restore_source
@@ -314,7 +316,7 @@ def _restore_files(sess, info: dict | None) -> int:
     return missing
 
 
-def _restore_ds(info: dict):
+def _restore_ds(info: dict, *, sid: str = ""):
     """Re-instantiate a data source from saved metadata.
 
     Returns None when the source cannot be genuinely restored — the original
@@ -324,16 +326,16 @@ def _restore_ds(info: dict):
     """
     if not info:
         return None
-    fp = info.get("file_path", "")
-    if not fp or not Path(fp).exists():
+    from .datasource import _restore_source
+    fp = str(info.get("file_path") or "")
+    if not fp:
         return None
-    display = info.get("display_name", Path(fp).name)
-    ext = Path(fp).suffix.lower()
     try:
-        if info.get("ds_type") == "CSVDataSource" or ext == ".csv":
-            ds = CSVDataSource(fp, display)
-        else:
-            ds = ExcelDataSource(fp, display)
+        is_csv = info.get("ds_type") == "CSVDataSource" or Path(fp).suffix.lower() == ".csv"
+        ds = _restore_source({
+            "kind": "csv" if is_csv else "excel", "file_path": fp,
+            "name": info.get("display_name") or Path(fp).name,
+        }, sid=sid)
     except Exception:
         return None
     # Verify the rebuilt source actually has at least one queryable table —
@@ -644,13 +646,6 @@ def save_session(sid: str):
 def load_session(sid: str):
     if _is_cloud():
         return jsonify({"error": "网页版对话应从当前浏览器恢复", "local_only": True}), 409
-    from .local_access import is_local_execution_allowed
-
-    if not is_local_execution_allowed():
-        return jsonify({
-            "error": "该操作仅允许在本机发起",
-            "code": "local_request_required",
-        }), 403
     filename = (request.json or {}).get("filename", "").strip()
     if not filename:
         return jsonify({"error": "未指定文件名"}), 400

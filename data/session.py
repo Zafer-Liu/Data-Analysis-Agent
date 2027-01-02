@@ -60,6 +60,8 @@ class DataSourceSnapshot:
 class ChatSession:
     session_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     owner_user_id: str = ""             # Cloud-mode user isolation
+    # Assigned by the server only; never restored from browser snapshots.
+    remote_only: bool = field(default=False, init=False)
     workspace_id: str = ""
     history: List[Dict[str, str]] = field(default_factory=list)
     # Bound only after this live conversation has written an autosave.

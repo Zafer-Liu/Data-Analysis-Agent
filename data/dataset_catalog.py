@@ -43,22 +43,26 @@ def _sync_json(path, value):
         temporary.unlink(missing_ok=True)
 
 
+def catalog_directory(scope, root=None):
+    """Prepare a scope's directory without opening its catalog or trusting stored paths."""
+    from infrastructure.paths import content_data_path
+    scope_hash = hashlib.sha256(canonical_json(scope).encode('utf-8')).hexdigest()
+    base = Path(root) if root is not None else content_data_path('datasets')
+    base.mkdir(parents=True, exist_ok=True)
+    directory = safe_snapshot_root(base) / scope_hash[:32]
+    directory.mkdir(exist_ok=True)
+    return safe_snapshot_root(directory)
+
+
 class DatasetCatalog:
     def __init__(self, root=None, *, owner_id, session_id='', workspace_id=''):
-        from infrastructure.paths import content_data_path
         self.owner_id = validate_scope(owner_id, 'owner_id')
         self.session_id = validate_scope(session_id, 'session_id', allow_empty=True)
         self.workspace_id = validate_scope(workspace_id, 'workspace_id', allow_empty=True)
         self.scope = {k: getattr(self, k) for k in ('owner_id', 'session_id', 'workspace_id')}
         # Explicit roots are also scope-separated; a differently scoped facade
         # can neither inspect nor recover another owner's operations.
-        scope_hash = hashlib.sha256(canonical_json(self.scope).encode('utf-8')).hexdigest()
-        base = Path(root) if root is not None else content_data_path('datasets')
-        base.mkdir(parents=True, exist_ok=True)
-        safe_snapshot_root(base)
-        self.root = base.absolute() / scope_hash[:32]
-        self.root.mkdir(exist_ok=True)
-        safe_snapshot_root(self.root)
+        self.root = catalog_directory(self.scope, root)
         for name in ('staging', 'snapshots', 'operations'):
             (self.root / name).mkdir(exist_ok=True)
             safe_snapshot_root(self.root / name)

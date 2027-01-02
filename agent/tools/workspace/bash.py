@@ -22,9 +22,16 @@ _SHELL_OPERATOR_RE = re.compile(r"(?:\r|\n|&&|\|\||[|;<>`]|\$\()")
 class WorkspaceBashService:
     """Execute a small, auditable command vocabulary inside one workspace."""
 
-    def __init__(self, session_id: str, *, workspace_id: str | None = None) -> None:
+    def __init__(
+        self, session_id: str, *, workspace_id: str | None = None,
+        local_execution_allowed: bool | None = None,
+    ) -> None:
         self.session_id = session_id
-        self.files = WorkspaceToolService(session_id, workspace_id=workspace_id)
+        self.files = WorkspaceToolService(
+            session_id, workspace_id=workspace_id, local_execution_allowed=local_execution_allowed,
+        )
+        if not self.files.local_execution_allowed:
+            raise WorkspaceToolError("workspace commands require local execution")
 
     @staticmethod
     def _tokens(command: str) -> list[str]:

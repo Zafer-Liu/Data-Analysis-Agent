@@ -53,6 +53,9 @@ class ExportToolsMixin:
         if is_cloud_managed_runtime() and user_id:
             from api.output import cloud_export_owner_dir
             export_dir_path = cloud_export_owner_dir(user_id)
+        elif getattr(self, "_remote_only", False):
+            from api.output import remote_export_dir
+            export_dir_path = remote_export_dir(self._session_id)
         else:
             export_dir_path = content_data_path("outputs", "exports")
         os.makedirs(export_dir_path, exist_ok=True)

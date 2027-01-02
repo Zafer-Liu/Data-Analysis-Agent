@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -14,7 +15,25 @@ from LLM.llm_config_manager import get_config_manager
 from LLM.mcp_config_manager import get_mcp_config_manager
 from data.datasource_config_manager import get_datasource_config_manager
 from data.workspace import workspace_manager
-from infrastructure.paths import content_data_path
+from infrastructure.paths import content_data_path, is_cloud_managed_runtime
+
+
+_REMOTE_CHART_OWNER = "local:remote-token"
+
+
+def session_chart_owner(sess) -> str:
+    if not is_cloud_managed_runtime() and getattr(sess, "remote_only", False):
+        return _REMOTE_CHART_OWNER
+    return str(getattr(sess, "owner_user_id", "") or "")
+
+
+def request_chart_owner() -> str | None:
+    """None is privileged local access. Missing hosted identity is never privileged."""
+    from .local_access import is_restricted_remote_request
+    if is_cloud_managed_runtime():
+        from .auth import current_user
+        return str((current_user() or {}).get("id") or "")
+    return _REMOTE_CHART_OWNER if is_restricted_remote_request() else None
 
 
 class _ChartStore:
@@ -28,64 +47,79 @@ class _ChartStore:
     def __init__(self, store_dir: Path):
         self._dir = store_dir
         self._dir.mkdir(parents=True, exist_ok=True)
-        self._owners: dict[str, str] = {}
 
-    def __setitem__(self, cid: str, html: str):
-        (self._dir / f"{cid}.html").write_text(html, encoding="utf-8")
+    @staticmethod
+    def _valid_id(cid: object) -> bool:
+        # Chat uses uuid.hex and dashboard uses str(uuid). Never join a path
+        # supplied by a URL or restored conversation without validation.
+        return isinstance(cid, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", cid) is not None
 
     def path_for(self, cid: str) -> Path:
+        if not self._valid_id(cid):
+            raise KeyError(cid)
         return self._dir / f"{cid}.html"
 
+    def save_chart(self, cid: str, html: str, owner_uid: str) -> None:
+        path = self.path_for(cid)
+        uid = str(owner_uid or "").strip()
+        if is_cloud_managed_runtime() and not uid:
+            raise PermissionError("cloud chart owner is required")
+        # IDs are generated once. Never relabel an existing chart or publish
+        # hosted HTML if writing the durable owner failed.
+        with path.open("x", encoding="utf-8") as output:
+            if uid:
+                with (self._dir / f"{cid}.owner").open("x", encoding="utf-8") as owner:
+                    owner.write(uid)
+            output.write(html)
+
+    def __setitem__(self, cid: str, html: str):
+        self.save_chart(cid, html, request_chart_owner() or "")
+
     def __getitem__(self, cid: str) -> str:
-        p = self._dir / f"{cid}.html"
-        if not p.exists():
+        path = self.path_for(cid)
+        if not path.is_file() or path.is_symlink():
             raise KeyError(cid)
-        return p.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8")
 
     def __contains__(self, cid: object) -> bool:
-        return (self._dir / f"{cid}.html").exists()
+        return self._valid_id(cid) and self.path_for(cid).is_file() and not self.path_for(cid).is_symlink()
 
     def get(self, cid: str, default=None):
-        p = self._dir / f"{cid}.html"
-        return p.read_text(encoding="utf-8") if p.exists() else default
-
-    # ── owner sidecar：{cid}.owner 记录图表所属账号（托管模式读取校验）────
-
-    def set_owner(self, cid: str, owner_user_id: str) -> None:
-        uid = str(owner_user_id or "").strip()
-        if not uid:
-            return
-        self._owners[str(cid)] = uid
         try:
-            (self._dir / f"{cid}.owner").write_text(uid, encoding="utf-8")
-        except OSError as exc:
-            log.debug("[state] chart owner sidecar failed cid=%s: %s", cid, exc)
+            return self[cid]
+        except (KeyError, OSError, UnicodeError):
+            return default
 
     def owner_of(self, cid: str) -> str:
-        cid = str(cid or "")
-        uid = self._owners.get(cid)
-        if uid:
-            return uid
-        try:
-            uid = (self._dir / f"{cid}.owner").read_text(encoding="utf-8").strip()
-        except OSError:
+        if not self._valid_id(cid):
             return ""
-        if uid:
-            self._owners[cid] = uid
-        return uid
+        path = self._dir / f"{cid}.owner"
+        try:
+            return "" if path.is_symlink() else path.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            return ""
+
+    def can_read(self, cid: str, owner_uid: str | None) -> bool:
+        if not self._valid_id(cid):
+            return False
+        if owner_uid is None:
+            return not is_cloud_managed_runtime()
+        return bool(owner_uid) and self.owner_of(cid) == owner_uid
 
     # ── spec 边车：{cid}.spec.json 记录可复现的生成参数 ────────────────────
     # 与 HTML 同目录同前缀。PNG 导出从这里取默认尺寸，图表迭代/审计从这里
     # 读 chart_type/sql/field_mapping/options，不必重新推断。
 
     def save_spec(self, cid: str, spec: dict) -> None:
+        if cid not in self:
+            raise KeyError(cid)
         (self._dir / f"{cid}.spec.json").write_text(
             json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8"
         )
 
     def get_spec(self, cid: str) -> dict | None:
         p = self._dir / f"{cid}.spec.json"
-        if not p.exists():
+        if not self._valid_id(cid) or p.is_symlink() or not p.is_file():
             return None
         try:
             return json.loads(p.read_text(encoding="utf-8"))
@@ -127,7 +161,8 @@ chart_store: _ChartStore = _ChartStore(_CHARTS_DIR)
 def check_session_ownership(sid: str) -> tuple[bool, str]:
     """Verify the authenticated user owns *sid*.  Returns (allowed, user_id).
 
-    In local / non-cloud mode all sessions are shared; returns (True, "").
+    Local token-only clients can use only their server-created live sessions.
+    Direct local clients cannot attach host resources to those sessions.
     In cloud mode the session's owner_user_id must match the Flask session uid.
     A session that is not in memory (evicted or on another worker) is checked
     against the durable ownership ledger; an unknown session is denied rather
@@ -138,7 +173,16 @@ def check_session_ownership(sid: str) -> tuple[bool, str]:
     """
     is_cloud = bool(os.environ.get("RAILWAY_PROJECT_ID")) or os.environ.get("VERCEL") == "1"
     if not is_cloud:
-        return True, ""
+        from .local_access import is_restricted_remote_request
+
+        restricted = is_restricted_remote_request()
+        sess = session_manager.get(sid)
+        if restricted:
+            # Missing or expired IDs must not be resurrected via get_or_create:
+            # the workspace binding and other sid-keyed data may outlive them.
+            return bool(sess and getattr(sess, "remote_only", False)
+                        and not workspace_manager.workspace_id_for_session(sid)), ""
+        return not getattr(sess, "remote_only", False), ""
 
     from .auth import current_user
     auth_user = current_user()

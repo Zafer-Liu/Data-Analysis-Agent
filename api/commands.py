@@ -143,7 +143,8 @@ def _compact_command(sess, arguments: str = "") -> tuple[dict, int]:
             from agent.hooks.models import HookContext
             from data.hooks_store import load_engine
 
-            hook_engine = load_engine()
+            from .local_access import is_local_execution_allowed
+            hook_engine = load_engine(local_execution_allowed=is_local_execution_allowed())
             hook_context = HookContext(
                 event_name="pre_compact",
                 session_id=str(getattr(sess, "session_id", "") or ""),

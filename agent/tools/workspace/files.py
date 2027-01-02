@@ -343,29 +343,55 @@ def _state_for(workspace_id: str, session_id: str) -> WorkspaceFileState:
         return _STATE_BY_AUTH_SCOPE.setdefault(key, WorkspaceFileState())
 
 
+def workspace_local_execution_allowed(grant: bool | None = None) -> bool:
+    """An HTTP request can narrow, never widen, a worker's explicit grant."""
+    from flask import has_request_context
+    from infrastructure.paths import is_cloud_managed_runtime
+
+    if is_cloud_managed_runtime() or (grant is not None and grant is not True):
+        return False
+    if has_request_context():
+        from api.local_access import is_local_execution_allowed
+        return is_local_execution_allowed()
+    return grant is True
+
+
 class WorkspaceToolService:
-    def __init__(self, session_id: str, *, workspace_id: str | None = None) -> None:
+    def __init__(
+        self, session_id: str, *, workspace_id: str | None = None,
+        local_execution_allowed: bool | None = None,
+    ) -> None:
+        from infrastructure.paths import is_cloud_managed_runtime
+
         self.session_id = session_id
-        self.workspace_id = (
-            str(workspace_manager.workspace_id_for_session(session_id) or "")
-            if workspace_id is None else str(workspace_id or "")
-        )
+        self.local_execution_allowed = workspace_local_execution_allowed(local_execution_allowed)
+        self.workspace_id = ""
+        if self.local_execution_allowed:
+            self.workspace_id = (
+                str(workspace_manager.workspace_id_for_session(session_id) or "")
+                if workspace_id is None else str(workspace_id or "")
+            )
+            self._system = workspace_manager.system_workspace
+        elif is_cloud_managed_runtime():
+            # No local mount and no shared "no-user" fallback, even on a worker.
+            from api.state import session_manager
+            from flask import has_request_context
+            owner = str(getattr(session_manager.get(session_id), "owner_user_id", "") or "").strip()
+            if has_request_context():
+                from api.auth import current_user
+                if owner != str((current_user() or {}).get("id") or ""):
+                    raise WorkspaceToolError("workspace owner mismatch")
+            if not owner:
+                raise WorkspaceToolError("workspace owner required")
+            self._system = workspace_manager.system_workspace.owner_view(owner)
+        else:
+            raise WorkspaceToolError("workspace tools require local execution")
 
     def _system_workspace(self):
-        """Per-account view of the shared system roots in hosted mode."""
-        from infrastructure.paths import is_cloud_managed_runtime
-        system = workspace_manager.system_workspace
-        if not is_cloud_managed_runtime():
-            return system
-        user_id = ""
-        try:
-            from data.session import SessionManager  # noqa: F401 (shared singleton)
-            from api.state import session_manager as _session_manager
-            sess = _session_manager.get(self.session_id)
-            user_id = str(getattr(sess, "owner_user_id", "") or "")
-        except Exception as exc:  # pragma: no cover - defensive, never widen access
-            log.debug("[files] session owner lookup failed: %s", exc)
-        return system.owner_view(user_id)
+        return self._system
+
+    def system_status(self) -> dict:
+        return self._system.summary()
 
     def _file_state(self) -> WorkspaceFileState:
         return _state_for(self.workspace_id, self.session_id)
@@ -402,7 +428,10 @@ class WorkspaceToolService:
                 # ``_display_path`` returns user/<relative>; accept that value
                 # directly so list/search results round-trip into other tools.
                 normalized = normalized[len("user/"):]
-            return runtime.resolve_tool_path(normalized, write=write), "user", runtime.workdir
+            path = runtime.resolve_tool_path(normalized, write=write)
+            if write and path.is_file() and path.stat().st_nlink > 1:
+                raise WorkspaceToolError("linked workspace files are not writable")
+            return path, "user", runtime.workdir
         except (ValueError, PermissionError) as exc:
             log.debug("[files] runtime path resolve failed: %s", exc)
             raise WorkspaceToolError(str(exc)) from exc

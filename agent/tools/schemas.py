@@ -1007,7 +1007,7 @@ HOOKS_AUTOMATION_TOOL_SCHEMAS = [
                 "documentation and deriving the hook JSON. The settings object must match the "
                 "Hooks API shape: {enabled, allow_command_hooks, hooks:[{id,event,if,reject,once,async,action}]}."
                 " prompt/http actions are always supported. command actions require allow_command_hooks to "
-                "already be enabled by the user in the local Settings → Hooks UI (this tool cannot auto-enable "
+                "be authorized at startup (BAA_ALLOW_COMMAND_HOOKS=1) and enabled in Settings → Hooks (this tool cannot auto-enable "
                 "allow_command_hooks), and the command must be a simple invocation of an existing local .py script "
                 "without -c/-m flags or shell operators. "
                 "Prefer merge=true to preserve existing hooks. "

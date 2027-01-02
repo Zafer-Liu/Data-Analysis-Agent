@@ -21,6 +21,7 @@ _PROJECT_ROOT = Path(__file__).parent.parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from html import escape as _escape_html
 from charts.base import ChartResult
 
 try:
@@ -77,7 +78,7 @@ def _build_html(title: str, chart_name: str, library: str,
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{title}</title>
+<title>{_escape_html(str(title))}</title>
 <style>
 * {{ margin: 0; padding: 0; box-sizing: border-box; }}
 html, body {{ width: 100%; height: 100%; }}
@@ -91,7 +92,7 @@ h1 {{ color: #222; font-size: 22px; margin-bottom: 6px; flex-shrink: 0; }}
 </style></head>
 <body><div class="container">
 <div class="chart-wrap">
-<h1>{title}</h1><div class="subtitle">{chart_name} | {library}</div>
+<h1>{_escape_html(str(title))}</h1><div class="subtitle">{chart_name} | {library}</div>
 {embed}
 </div>
 <div class="desc">

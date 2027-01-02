@@ -8,7 +8,9 @@ from infrastructure.paths import is_cloud_managed_runtime
 from agent.hooks.events import DISPATCHED_EVENTS, EVENT_ALIASES, SUPPORTED_EVENTS
 from agent.hooks.loader import ACTION_TYPES, ONCE_SCOPES, HookConfigError, load_settings, serialize_settings
 from agent.hooks.models import HookContext
-from data.hooks_store import clear_hook_history, list_hook_history, load_raw_settings, save_raw_settings
+from data.hooks_store import (
+    clear_hook_history, command_hooks_authorized, list_hook_history, load_raw_settings, save_raw_settings,
+)
 from .local_access import require_local_execution
 
 bp = Blueprint("hooks", __name__)
@@ -61,12 +63,15 @@ def get_hooks():
     user_hooks = [hook for hook in enabled_hooks if not hook["internal_endpoint"]]
     configured_user_hooks = [hook for hook in configured_hooks if not hook["internal_endpoint"]]
     internal_endpoints = [hook for hook in enabled_hooks if hook["internal_endpoint"]]
-    runnable_hooks = [hook for hook in user_hooks if hook["event_dispatched"]]
+    command_enabled = settings.allow_command_hooks and command_hooks_authorized()
+    runnable_hooks = [hook for hook in user_hooks if hook["event_dispatched"]
+                      and (hook["action_type"] != "command" or command_enabled)]
     return jsonify({
         "ok": True,
         "settings": normalized,
         "runtime": {
             "enabled": settings.enabled,
+            "command_hooks_enabled": command_enabled,
             "enabled_count": len(user_hooks),
             "runnable_count": len(runnable_hooks) if settings.enabled else 0,
             "pending_count": len(user_hooks) - len(runnable_hooks),
@@ -84,6 +89,8 @@ def put_hooks():
     raw = request.json or {}
     try:
         settings = save_raw_settings(raw)
+    except PermissionError as exc:
+        return jsonify({"ok": False, "code": "hooks_permission_denied", "error": str(exc)}), 403
     except HookConfigError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     return jsonify({"ok": True, "settings": settings})

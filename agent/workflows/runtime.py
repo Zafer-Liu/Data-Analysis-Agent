@@ -42,6 +42,11 @@ class WorkflowRuntime:
         self.session_id = session_id
         self.workspace = runtime
         self.session = session_manager.get_or_create(session_id)
+        # Capture the initiating request's permission before scheduling worker nodes.
+        from agent.tools.workspace.files import workspace_local_execution_allowed
+        self._local_execution_allowed = (
+            not getattr(self.session, "remote_only", False) and workspace_local_execution_allowed()
+        )
         db_path = runtime.meta_dir / "workflows.sqlite3"
         self.workflow_store = WorkflowStore(db_path, runtime.workspace_id)
         self.run_store = WorkflowRunStore(db_path, runtime.workspace_id)
@@ -193,6 +198,7 @@ class WorkflowRuntime:
         agent = _build_agent(
             self.session,
             workspace_id=self.workspace.workspace_id, source_snapshot=source_snapshot,
+            local_execution_allowed=self._local_execution_allowed,
         )
         agent._execution_context = execution_context
         tools = frozenset(profile.get("allowed_tools") or ())
@@ -540,13 +546,16 @@ class WorkflowRuntime:
         error = validate_tool_args(
             "query_data",
             {"sql": sql},
-            workspace_authorization=workspace_manager.path_authorization(
-                self.workspace.workspace_id
-            ),
+            allowed_roots=[],
+            workspace_authorization=(workspace_manager.path_authorization(self.workspace.workspace_id)
+                                     if self._local_execution_allowed else None),
         )
         if error:
             raise WorkflowContractError(WorkflowErrorCode.OUTPUT_CONTRACT_VIOLATION, error)
-        agent = _build_agent(self.session, workspace_id=self.workspace.workspace_id, source_snapshot=source_snapshot)
+        agent = _build_agent(
+            self.session, workspace_id=self.workspace.workspace_id, source_snapshot=source_snapshot,
+            local_execution_allowed=self._local_execution_allowed,
+        )
         agent._execution_context = execution_context
         policy = ToolInvocationPolicy(
             has_data_source=getattr(agent, "data_source", None) is not None,

@@ -113,6 +113,21 @@ def is_local_execution_allowed() -> bool:
     return allow_remote_execution() and request_has_valid_local_token()
 
 
+def is_restricted_remote_request() -> bool:
+    """Local/desktop request without execution rights (not a hosted tenant)."""
+    from flask import has_request_context
+    from infrastructure.paths import is_cloud_managed_runtime
+
+    return has_request_context() and not is_cloud_managed_runtime() and not is_local_execution_allowed()
+
+
+def guard_local_state():
+    """Blueprint guard for host state with a separate hosted ownership policy."""
+    if is_restricted_remote_request():
+        return _local_only_response()
+    return None
+
+
 def _local_only_response() -> tuple:
     return jsonify({
         "error": "该操作仅允许在本机发起",

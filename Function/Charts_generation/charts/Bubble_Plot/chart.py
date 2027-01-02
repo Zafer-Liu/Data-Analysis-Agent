@@ -491,8 +491,7 @@ def generate(
             s["itemStyle"] = {"opacity": 0.85, "borderColor": "#fff", "borderWidth": 2}
 
     opt_json = _json.dumps(echarts_opt, ensure_ascii=False)
-    # 嵌入 <script> 时转义 `</`，防止数据/列名含 `</script>` 破壳注入
-    opt_json = opt_json.replace("</", "<\\/")
+    opt_json = opt_json.replace("<", r"\u003c")
 
     # ── 子标题 ─────────────────────────────────────────
     sub = f"{_x} | {_y}"

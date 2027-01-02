@@ -32,6 +32,7 @@ _PROJECT_ROOT = Path(__file__).parent.parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from html import escape as _escape_html
 from charts.base import ChartResult
 from charts.color_schemes import get_color_scheme
 
@@ -116,7 +117,7 @@ def _build_html(title: str, chart_name: str, library: str,
                 data_fmt: str, desc: str, embed: str) -> str:
     return f"""<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8">
-<title>{title}</title>
+<title>{_escape_html(str(title))}</title>
 <style>
 body{{font-family:"Heiti SC","Microsoft YaHei",sans-serif;margin:40px;background:#fafafa}}
 .chart-wrap{{background:white;border-radius:12px;box-shadow:0 2px 12px rgba(0,0,0,.08);padding:24px;margin-bottom:32px}}
@@ -125,7 +126,7 @@ h1{{color:#222;font-size:22px;margin-bottom:6px}}
 .desc{{color:#555;font-size:14px;line-height:1.7;margin-top:20px}}
 </style></head>
 <body><div class="chart-wrap">
-<h1>{title}</h1><div class="subtitle">{chart_name} | {library}</div>
+<h1>{_escape_html(str(title))}</h1><div class="subtitle">{chart_name} | {library}</div>
 {embed}
 </div><div class="desc">
 <strong>数据格式：</strong>{data_fmt}<br>

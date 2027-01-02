@@ -1344,32 +1344,6 @@ import {
     });
   }, { rootMargin: "200px" }); // 提前 200px 预加载，消除滚动白屏
 
-  function _syncChartFrameHeight(iframe) {
-    try {
-      const doc = iframe.contentDocument;
-      if (!doc?.body) return;
-
-      // Plotly.newPlot() may still be laying out when the iframe load event fires.
-      // Keep the frame from collapsing to the title-only height, and repair old
-      // saved charts whose graph div used height:100% without a definite parent.
-      const plotly = iframe.contentWindow?.Plotly;
-      doc.querySelectorAll(".plotly-graph-div").forEach(plot => {
-        if (plot.getBoundingClientRect().height < 240) {
-          plot.style.minHeight = "360px";
-        }
-        if (plotly?.Plots?.resize && plot.classList.contains("js-plotly-plot")) {
-          plotly.Plots.resize(plot);
-        }
-      });
-
-      const contentHeight = Math.max(
-        doc.body.scrollHeight,
-        doc.documentElement?.scrollHeight || 0,
-      );
-      iframe.style.height = Math.max(420, contentHeight + 20) + "px";
-    } catch (_) {}
-  }
-
   function _buildChartFrame(chartId, chartTitle = "", chartType = "") {
     const wrap = document.createElement("div");
     wrap.className = "chart-frame";
@@ -1385,19 +1359,15 @@ import {
     expandBtn.className = "chart-expand-btn";
     expandBtn.title = "在新标签页打开";
     expandBtn.textContent = "⛶";
-    expandBtn.addEventListener("click", () => window.open(`/api/chart/${chartId}`, "_blank"));
+    expandBtn.addEventListener("click", () => window.open(`/api/chart/${encodeURIComponent(chartId)}`, "_blank", "noopener,noreferrer"));
     const iframe = document.createElement("iframe");
-    iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
+    iframe.setAttribute("sandbox", "allow-scripts");
     iframe.setAttribute("referrerpolicy", "no-referrer");
     iframe.setAttribute("title", chartTitle || chartType || "分析图表");
     // 不设置 src，先存入 data-src；由 IntersectionObserver 在进入视口时赋值。
     // 这样视口内的图表立即加载，视口外的在滚动到附近时才发请求，避免同时并发
     // 多个 iframe 请求阻塞浏览器连接池。
-    iframe.dataset.src = `/api/chart/${chartId}`;
-    iframe.addEventListener("load", () => {
-      requestAnimationFrame(() => _syncChartFrameHeight(iframe));
-      setTimeout(() => _syncChartFrameHeight(iframe), 250);
-    });
+    iframe.dataset.src = `/api/chart/${encodeURIComponent(chartId)}`;
     wrap.appendChild(expandBtn);
     wrap.appendChild(iframe);
     _chartObserver.observe(iframe);

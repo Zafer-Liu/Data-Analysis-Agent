@@ -357,7 +357,9 @@ def _parse_call(html: str, end: int) -> Optional[Tuple[Any, Any, Any, int, Any]]
 
 
 def _dump(v: Any) -> str:
-    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+    # HTML tokenization happens before JavaScript parses a JSON string. Keep
+    # literal '<' out of inline scripts, including after theme reserialization.
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c")
 
 
 def _iter_fig_literals(html: str):

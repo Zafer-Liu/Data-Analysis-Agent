@@ -9,6 +9,7 @@ import uuid
 
 from flask import Blueprint, request, jsonify, render_template, abort
 from infrastructure.paths import content_data_path, is_cloud_managed_runtime
+from .state import request_chart_owner, session_chart_owner
 
 log = logging.getLogger(__name__)
 
@@ -30,13 +31,9 @@ def _load_dashboard(dashboard_id: str) -> dict:
         abort(404, description=f"Dashboard '{dashboard_id}' not found")
     with open(path, encoding="utf-8") as f:
         dashboard = json.load(f)
-    if is_cloud_managed_runtime():
-        from .auth import current_user
-
-        user = current_user()
-        owner_uid = str(dashboard.get("owner_uid") or "")
-        if not user or not owner_uid or owner_uid != str(user["id"]):
-            abort(404, description=f"Dashboard '{dashboard_id}' not found")
+    owner = request_chart_owner()
+    if owner is not None and (not owner or owner != dashboard.get("owner_uid")):
+        abort(404, description=f"Dashboard '{dashboard_id}' not found")
     return dashboard
 
 
@@ -120,6 +117,7 @@ def _render_kpi_widget(data_source, spec: dict, workspace_authorization=None) ->
 
 def _render_widget_from_df(
     chart_store, color_scheme: str, spec: dict, df, error: str | None = None,
+    *, owner_uid: str = "",
 ) -> tuple[str | None, str | None]:
     """Generate chart HTML from an already-fetched DataFrame."""
     if error:
@@ -145,7 +143,10 @@ def _render_widget_from_df(
             return None, result["error"]
 
         chart_id = str(uuid.uuid4())
-        chart_store[chart_id] = result["html"]
+        if isinstance(chart_store, dict) and not is_cloud_managed_runtime():
+            chart_store[chart_id] = result["html"]
+        else:
+            chart_store.save_chart(chart_id, result["html"], owner_uid)
         return chart_id, None
 
     except Exception as exc:
@@ -155,13 +156,13 @@ def _render_widget_from_df(
 
 def _render_widget(
     data_source, chart_store, color_scheme: str, spec: dict,
-    workspace_authorization=None,
+    workspace_authorization=None, *, owner_uid: str = "",
 ) -> tuple[str | None, str | None]:
     """Execute SQL and generate chart HTML. Returns (chart_id, error)."""
     prefetched = prefetch_dashboard_widget_data(data_source, [spec], workspace_authorization)
     item = prefetched[0] if prefetched else {"df": None, "error": "No SQL defined"}
     return _render_widget_from_df(
-        chart_store, color_scheme, spec, item.get("df"), item.get("error"),
+        chart_store, color_scheme, spec, item.get("df"), item.get("error"), owner_uid=owner_uid,
     )
 
 
@@ -263,7 +264,7 @@ def build_dashboard_from_prefetched_widgets(
         from .state import session_manager
 
         sess = session_manager.get(session_id)
-        owner_uid = str(getattr(sess, "owner_user_id", "") or "")
+        owner_uid = session_chart_owner(sess)
     if is_cloud_managed_runtime() and not owner_uid:
         raise ValueError("cloud dashboard owner is required")
 
@@ -287,10 +288,8 @@ def build_dashboard_from_prefetched_widgets(
             base.update(_render_kpi_from_df(df, error))
         else:
             chart_id, error = _render_widget_from_df(
-                chart_store, color_scheme, spec, df, error,
+                chart_store, color_scheme, spec, df, error, owner_uid=owner_uid,
             )
-            if chart_id and owner_uid:
-                chart_store.set_owner(chart_id, owner_uid)
             base["chart_id"] = chart_id
             base["error"] = error
         built_widgets.append(base)
@@ -357,6 +356,7 @@ def get_dashboard(dashboard_id: str):
 def list_dashboards():
     os.makedirs(_DASHBOARD_DIR, exist_ok=True)
     results = []
+    owner = request_chart_owner()
     for fname in sorted(os.listdir(_DASHBOARD_DIR), reverse=True):
         if not fname.endswith(".json"):
             continue
@@ -364,12 +364,8 @@ def list_dashboards():
         try:
             with open(fpath, encoding="utf-8") as f:
                 d = json.load(f)
-            if is_cloud_managed_runtime():
-                from .auth import current_user
-
-                user = current_user()
-                if not user or str(d.get("owner_uid") or "") != str(user["id"]):
-                    continue
+            if owner is not None and (not owner or owner != d.get("owner_uid")):
+                continue
             results.append({
                 "id": d.get("id", fname[:-5]),
                 "name": d.get("name", fname[:-5]),
@@ -458,9 +454,8 @@ def refresh_dashboard(dashboard_id: str):
         else:
             chart_id, error = _render_widget(
                 data_source, chart_store, color_scheme, widget, workspace_authorization,
+                owner_uid=str(dashboard.get("owner_uid") or ""),
             )
-            if chart_id:
-                chart_store.set_owner(chart_id, str(dashboard.get("owner_uid") or ""))
             widget["chart_id"] = chart_id
             widget["error"] = error
             widget_results.append({"id": widget["id"], "chart_id": chart_id, "error": error})
@@ -512,9 +507,8 @@ def refresh_widget(dashboard_id: str, widget_id: str):
     else:
         chart_id, error = _render_widget(
             data_source, chart_store, color_scheme, widget, workspace_authorization,
+            owner_uid=str(dashboard.get("owner_uid") or ""),
         )
-        if chart_id:
-            chart_store.set_owner(chart_id, str(dashboard.get("owner_uid") or ""))
         widget["chart_id"] = chart_id
         widget["error"] = error
         _save_dashboard(dashboard, dashboard_id)
@@ -530,6 +524,11 @@ def export_html(dashboard_id: str):
     from flask import Response
 
     dashboard = _load_dashboard(dashboard_id)
+    owner = request_chart_owner()
+    for widget in dashboard.get("widgets", []):
+        cid = widget.get("chart_id")
+        if cid and not chart_store.can_read(cid, owner):
+            abort(404)
     html = build_export_html(dashboard, chart_store)
     safe_name = re.sub(r"[^\w\-]", "_", dashboard.get("name", "dashboard"))
     return Response(

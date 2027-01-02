@@ -19,7 +19,7 @@ import traceback
 from pathlib import Path
 from flask import Blueprint, request, jsonify
 
-from .local_access import require_local_execution
+from .local_access import guard_local_state, require_local_execution
 from .state import session_manager, workspace_manager, require_session_ownership
 from data.workspace import validate_workdir
 from data.workspace_storage import (
@@ -32,6 +32,7 @@ from data.workspace_storage import (
 log = logging.getLogger(__name__)
 
 bp = Blueprint("workspace", __name__)
+bp.before_request(guard_local_state)
 
 # 可注册为 DataSource 的文件后缀
 _REGISTERABLE_SUFFIXES = {".csv", ".parquet", ".xlsx", ".xls"}
@@ -144,6 +145,7 @@ def _register_workdir_files(sid: str, runtime) -> dict:
     try:
         source = WorkspacePersistentSource(
             str(runtime.db_path), source_name, db_lock=runtime.db_lock,
+            workspace_id=runtime.workspace_id,
         )
     except Exception as exc:
         log.error("[workspace] failed to open persistent source: %s", exc)

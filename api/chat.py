@@ -1,4 +1,5 @@
 """Blueprint: conversation (SSE streaming) and chart serving."""
+import gzip
 import json
 import logging
 import os
@@ -7,12 +8,17 @@ import time
 import uuid
 from ast import literal_eval
 from datetime import datetime, timezone
+from functools import lru_cache
 from queue import Empty, Full, Queue
 from threading import Event, Thread
 
 from flask import Blueprint, g, request, Response, jsonify
 
-from .state import session_manager, config_manager, chart_store, check_session_ownership
+from .state import (
+    session_manager, config_manager, chart_store, check_session_ownership,
+    request_chart_owner, session_chart_owner,
+)
+from .local_access import is_local_execution_allowed, is_restricted_remote_request
 from agent.activation import ActivationContext, INTERNAL_ACTIONS
 from agent.agent import BusinessAgent
 from agent.commands import CommandLoader, CommandType
@@ -373,7 +379,7 @@ def _resolve_activation(sess, payload: dict, *, allow_session_skill: bool = Fals
         raise ActivationRequestError("未知的内部操作。", "unknown_internal_action")
 
     from data.workspace import workspace_manager
-    runtime = workspace_manager.get(sess.session_id)
+    runtime = None if getattr(sess, "remote_only", False) else workspace_manager.get(sess.session_id)
     workspace_root = runtime.workdir if runtime else None
     skill_def = None
     command_def = None
@@ -571,6 +577,11 @@ def _build_agent(
     if not prompt_cache_mode:
         prompt_cache_mode = provider_defaults.get("prompt_cache_mode", "none")
 
+    # Restored chart IDs are untrusted, including for report exports on workers
+    # that have no Flask request context. Use only the server's session owner.
+    chart_owner = None if local_execution_allowed else session_chart_owner(sess)
+    chart_ids = [cid for cid in getattr(sess, "chart_ids", [])
+                 if chart_store.can_read(cid, chart_owner)]
     agent = BusinessAgent(
         client=client, model=cfg.model,
         data_source=(source_snapshot.primary if source_snapshot is not None else sess.data_source),
@@ -580,7 +591,7 @@ def _build_agent(
         enable_thinking=cfg.enable_thinking,
         thinking_budget=cfg.thinking_budget,
         chart_store=chart_store,
-        session_chart_ids=list(getattr(sess, "chart_ids", [])),
+        session_chart_ids=chart_ids,
         color_scheme=getattr(sess, "ppt_color_scheme", "mckinsey"),
         session_id=sess.session_id,
         workspace_id=workspace_id,
@@ -611,6 +622,7 @@ def _build_agent(
     from Function.Knowledge.ontology_store import source_descriptors
     entries = (source_snapshot.entries if source_snapshot is not None
                else sess._active_entries() if hasattr(sess, "_active_entries") else [])
+    agent._remote_only = bool(getattr(sess, "remote_only", False))
     agent._ontology_sources = source_descriptors(entries, sess.session_id)
     from infrastructure.optimization_config import load_optimization_config
     optimization = load_optimization_config()
@@ -630,6 +642,9 @@ def new_session():
         if auth_user:
             owner_user_id = auth_user["id"]
     sess = session_manager.create(owner_user_id=owner_user_id)
+    if is_restricted_remote_request():
+        sess.remote_only = True
+        return jsonify({"session_id": sess.session_id})
     if owner_user_id:
         from data import session_owner_store
         session_owner_store.claim(sess.session_id, owner_user_id)
@@ -793,17 +808,36 @@ def clear_history(sid: str):
 # ── Chart serving ──────────────────────────────────────────────────────────
 
 def _chart_read_allowed(chart_id: str) -> bool:
-    """Hosted mode: only the owning account (or local mode) may read a chart."""
-    from infrastructure.paths import is_cloud_managed_runtime
-    if not is_cloud_managed_runtime():
-        return True
-    from .auth import current_user
+    return chart_store.can_read(chart_id, request_chart_owner())
 
-    user = current_user()
-    if not user:
-        return False
-    owner = chart_store.owner_of(chart_id)
-    return bool(owner) and owner == str(user["id"])
+
+# Sandboxed frames have an opaque origin. Some WebViews block even the
+# application's own static scripts there. Inline only our fixed public assets,
+# never a URL or file name supplied by chart data. Keep stored charts small.
+_CHART_SCRIPTS = ("vendor/plotly.min.js", "vendor/echarts.min.js", "vendor/d3.v7.min.js")
+
+
+@lru_cache(maxsize=4)
+def _chart_script(asset: str) -> bytes:
+    from infrastructure.paths import resource_path
+    if asset not in _CHART_SCRIPTS and asset != "js/chart-frame.js":
+        raise ValueError("Unknown chart asset")
+    script = resource_path("static", asset).read_bytes()
+    if re.search(br"</script", script, re.I):
+        raise ValueError("Unsafe inline chart asset")
+    return script
+
+
+def _sandbox_chart_document(html: str) -> bytes:
+    frame = b'<script data-chart-frame>' + _chart_script("js/chart-frame.js") + b'\n</script>'
+    doc = html.encode("utf-8")
+    for asset in _CHART_SCRIPTS:
+        for quote in ("'", '"'):
+            tag = f"<script src={quote}/static/{asset}{quote}></script>".encode()
+            if tag in doc:
+                doc = doc.replace(tag, b"<script>" + _chart_script(asset) + b"\n</script>", 1)
+    body, end, suffix = doc.rpartition(b"</body>")
+    return body + frame + end + suffix if end else doc + frame
 
 
 @bp.get("/api/chart/<chart_id>")
@@ -814,7 +848,14 @@ def serve_chart(chart_id: str):
     if not html:
         log.warning("[chart] not found  chart_id=%s", chart_id)
         return "Chart not found", 404
-    return Response(html, mimetype="text/html")
+    document = _sandbox_chart_document(html)
+    response = Response(mimetype="text/html")
+    response.vary.add("Accept-Encoding")
+    if request.accept_encodings["gzip"] > 0:
+        document = gzip.compress(document, compresslevel=1)
+        response.headers["Content-Encoding"] = "gzip"
+    response.set_data(document)
+    return response
 
 
 def _charts_theme():
@@ -914,7 +955,7 @@ def stop_session(sid: str):
             from agent.hooks.models import HookContext
             from data.hooks_store import load_engine
 
-            load_engine().run_hooks(
+            load_engine(local_execution_allowed=is_local_execution_allowed()).run_hooks(
                 "stop",
                 HookContext(event_name="stop", session_id=sid, message="stop requested"),
             )
@@ -1012,8 +1053,12 @@ def chat_stream(sid: str):
     if not message:
         return jsonify({"error": "消息不能为空"}), 400
 
-    sess = session_manager.get_or_create(sid)
     is_internal_feishu = bool(getattr(g, "feishu_inbound", False))
+    # Check before session creation, model changes or acquiring a workspace lease.
+    if not is_internal_feishu and not check_session_ownership(sid)[0]:
+        return jsonify({"error": "无权访问此会话", "code": "forbidden"}), 403
+    local_execution_allowed = is_local_execution_allowed()
+    sess = session_manager.get_or_create(sid)
     user_id = str(
         request.headers.get("X-BAA-User-ID")
         or d.get("user_id")
@@ -1030,7 +1075,8 @@ def chat_stream(sid: str):
     # Cloud / desktop modes: use authenticated user and enforce token quota
     from .auth import is_desktop_client, run_mode as _run_mode
     mode = _run_mode()
-    desktop_autosave = mode == "local" and is_desktop_client() and not is_internal_feishu
+    desktop_autosave = (mode == "local" and is_desktop_client() and not is_internal_feishu
+                        and local_execution_allowed)
     if mode in ("cloud", "desktop"):
         from .auth import current_user
         from data.auth_store import check_quota, get_bonus_balance
@@ -1121,7 +1167,7 @@ def chat_stream(sid: str):
         "conversation_analysis", label=message[:96],
     )
     conversation_job = sess.job_runner.get_status(conversation_job_id) or {}
-    fixed_workspace_id = str(conversation_job.get("workspace_id") or "")
+    fixed_workspace_id = str(conversation_job.get("workspace_id") or "") if local_execution_allowed else ""
     from data.workspace import workspace_manager
     fixed_workspace_runtime = (
         workspace_manager.get_by_workspace(fixed_workspace_id)
@@ -1201,9 +1247,6 @@ def chat_stream(sid: str):
              sid, activation.kind, activation.name or "(none)",
              _visible_msg_count(sess.history), message)
 
-    from .local_access import is_local_execution_allowed
-    local_execution_allowed = is_local_execution_allowed()
-
     def _sse(obj) -> str:
         from agent.events import serialize_event
         return f"data: {json.dumps(serialize_event(obj), ensure_ascii=False)}\n\n"
@@ -1241,7 +1284,7 @@ def chat_stream(sid: str):
             from agent.hooks.models import HookContext
             from data.hooks_store import load_engine
 
-            hook_engine = load_engine()
+            hook_engine = load_engine(local_execution_allowed=local_execution_allowed)
             hook_context = HookContext(
                 event_name="turn_start",
                 session_id=sid,
@@ -1567,8 +1610,7 @@ def chat_stream(sid: str):
 
                 if etype == "chart_html":
                     cid = uuid.uuid4().hex
-                    chart_store[cid] = event["html"]
-                    chart_store.set_owner(cid, getattr(sess, "owner_user_id", "") or "")
+                    chart_store.save_chart(cid, event["html"], session_chart_owner(sess))
                     register_artifact(
                         chart_store.path_for(cid),
                         artifact_type="chart", session_id=sid, artifact_id=f"chart:{cid}",

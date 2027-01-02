@@ -140,8 +140,15 @@ def load_hook_settings():
     return load_settings(load_raw_settings())
 
 
+def command_hooks_authorized() -> bool:
+    """Process-level consent cannot be granted by a browser or a tool call."""
+    return not is_cloud_managed_runtime() and os.environ.get("BAA_ALLOW_COMMAND_HOOKS") == "1"
+
+
 def save_raw_settings(raw: dict[str, Any]) -> dict[str, Any]:
     settings = load_settings(raw)
+    if settings.allow_command_hooks and not command_hooks_authorized():
+        raise PermissionError("命令钩子需先在浏览器外设置 BAA_ALLOW_COMMAND_HOOKS=1 并重启服务。")
     normalized = serialize_settings(settings)
     path = hooks_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -157,10 +164,10 @@ def save_raw_settings(raw: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def load_engine():
+def load_engine(*, local_execution_allowed: bool = True):
     from agent.hooks.engine import HookEngine
 
-    if is_cloud_managed_runtime():
+    if not local_execution_allowed or is_cloud_managed_runtime():
         # Managed cloud exposes no Hooks API; never execute persisted hooks in
         # that mode even if a hooks.json appears in the shared transient dir.
         return HookEngine([], enabled=False, allow_command_hooks=False)
@@ -168,7 +175,8 @@ def load_engine():
     return HookEngine(
         settings.hooks,
         enabled=settings.enabled,
-        allow_command_hooks=settings.allow_command_hooks,
+        # Older on-disk configurations must not bypass the opt-in at startup.
+        allow_command_hooks=settings.allow_command_hooks and command_hooks_authorized(),
         # HTTP/command hooks are synchronous unless their own async flag is
         # set.  This keeps production behaviour consistent with /api/hooks/test.
         fire_and_forget_side_effects=False,

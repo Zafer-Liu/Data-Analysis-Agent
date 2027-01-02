@@ -12,7 +12,6 @@ import os
 import sys
 from pathlib import Path
 from typing import Dict, Any, Optional
-import json
 import uuid
 
 import pandas as pd
@@ -22,7 +21,9 @@ _PROJECT_ROOT = Path(__file__).parent.parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from html import escape as _escape_html
 from charts.base import ChartResult
+from charts.theme import _dump
 from charts.color_schemes import get_color_scheme
 
 __all__ = ["generate"]
@@ -92,7 +93,7 @@ def _build_html(title: str, chart_name: str, library: str,
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{title}</title>
+<title>{_escape_html(str(title))}</title>
 <style>
 * {{
   margin: 0;
@@ -158,7 +159,7 @@ body {{
 <body>
 <div class="container">
 <div class="chart-wrap">
-<h1>{title}</h1>
+<h1>{_escape_html(str(title))}</h1>
 <div class="subtitle">{chart_name} | {library}</div>
 <div class="chart-container">
 {embed}
@@ -374,7 +375,7 @@ def generate(
     }
 
     fig_id = f"treemap-{uuid.uuid4().hex}"
-    fig_json = json.dumps({"data": [trace_data], "layout": layout_data}, ensure_ascii=False)
+    fig_json = _dump({"data": [trace_data], "layout": layout_data})
 
     chart_html = f"""<div>
     <script>window.PlotlyConfig = {{MathJaxConfig: 'local'}};</script>

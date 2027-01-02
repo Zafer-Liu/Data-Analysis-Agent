@@ -15,6 +15,7 @@ _PROJECT_ROOT = Path(__file__).parent.parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from html import escape as _escape_html
 from charts.base import ChartResult
 
 try:
@@ -66,11 +67,11 @@ def _auto_col(df: pd.DataFrame, role: str, exclude: set = None) -> Optional[str]
 
 def _build_html(title: str, embed: str) -> str:
     return f"""<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><title>{title}</title>
+<html lang="zh-CN"><head><meta charset="UTF-8"><title>{_escape_html(str(title))}</title>
 <style>body{{font-family:"Heiti SC","Microsoft YaHei",sans-serif;margin:40px;background:#fafafa}}
 .chart-wrap{{background:white;border-radius:12px;box-shadow:0 2px 12px rgba(0,0,0,.08);padding:24px}}
 h1{{color:#222;font-size:22px;margin-bottom:6px}}</style></head>
-<body><div class="chart-wrap"><h1>{title}</h1>{embed}</div></body></html>"""
+<body><div class="chart-wrap"><h1>{_escape_html(str(title))}</h1>{embed}</div></body></html>"""
 
 
 def generate(

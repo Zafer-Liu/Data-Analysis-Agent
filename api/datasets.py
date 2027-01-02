@@ -142,6 +142,9 @@ def _authorized_input(sid, session, catalog, payload, budget):
         return target, " ".join(Path(original_name).name.split())[:240]
     workspace_file = payload.get("workspace_file")
     if workspace_file:
+        from .local_access import is_restricted_remote_request
+        if is_restricted_remote_request():
+            raise PermissionError("Workspace files require local execution permission")
         runtime = workspace_manager.get(sid)
         if runtime is None:
             raise PermissionError("Mount an authorized workspace before selecting its files")

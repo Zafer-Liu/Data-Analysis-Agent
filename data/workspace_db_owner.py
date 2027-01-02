@@ -76,8 +76,9 @@ class QueryResult:
 
 
 class _Dispatcher:
-    def __init__(self, path, max_pending, enqueue_timeout, config):
+    def __init__(self, path, max_pending, enqueue_timeout, config, snapshot_dirs):
         self.path = path
+        self.snapshot_dirs = snapshot_dirs
         self.pid = os.getpid()
         self.refs = 0
         self.queue = queue.Queue(maxsize=max_pending)
@@ -102,14 +103,20 @@ class _Dispatcher:
         try:
             import duckdb  # Optional dependency: no connection/import at module load.
             connection = duckdb.connect(str(self.path), config=config)
-            self.connection = connection
             connection.execute('SET autoinstall_known_extensions=false')
             connection.execute('SET autoload_known_extensions=false')
             spill = self.path.with_name(self.path.name + '.spill')
             spill.mkdir(exist_ok=True)
             from data.dataset_manifest import safe_snapshot_root
             safe_snapshot_root(spill)
+            # DuckDB locks both spill and allowlist settings once access is disabled.
+            # Configure them before exposing the connection to any callback or view.
             connection.execute('SET temp_directory=?', [str(spill)])
+            if self.snapshot_dirs:
+                directories = [str(safe_snapshot_root(d)) + os.sep for d in self.snapshot_dirs]
+                connection.execute('SET allowed_directories = ?', [directories])
+            connection.execute('SET enable_external_access = false')
+            self.connection = connection
             if not config:
                 connection.execute("SET memory_limit='1GB'")
                 connection.execute('SET threads=4')
@@ -184,7 +191,8 @@ class WorkspaceDBOwner:
     or retry after its real exit. There is deliberately no unsafe write fallback.
     Callbacks and SQL are backend-only interfaces, not an RPC for user code.
     """
-    def __init__(self, path, *, max_pending=32, enqueue_timeout=5.0, budget=None):
+    def __init__(self, path, *, max_pending=32, enqueue_timeout=5.0, budget=None, trusted_snapshot_dirs=()):
+        snapshot_dirs = tuple(sorted({Path(d).absolute() for d in trusted_snapshot_dirs}))
         if isinstance(max_pending, bool) or not isinstance(max_pending, int) or not 1 <= max_pending <= 1024:
             raise ValueError("max_pending must be an integer between 1 and 1024")
         if isinstance(enqueue_timeout, bool) or not isinstance(enqueue_timeout, (int, float)) or not 0 <= enqueue_timeout <= 300:
@@ -202,9 +210,11 @@ class WorkspaceDBOwner:
         with _registry_lock:
             dispatcher = _registry.get(self._key)
             if dispatcher is None:
-                dispatcher = _Dispatcher(self.path, max_pending, enqueue_timeout, config)
+                dispatcher = _Dispatcher(self.path, max_pending, enqueue_timeout, config, snapshot_dirs)
                 dispatcher.config = config
                 _registry[self._key] = dispatcher
+            elif dispatcher.snapshot_dirs != snapshot_dirs:
+                raise WorkspaceOwnerError('owner_access_conflict', 'A live database owner has a different snapshot scope')
             elif config and dispatcher.config != config:
                 raise WorkspaceOwnerError("owner_budget_conflict", "A live database owner already has different limits")
             dispatcher.refs += 1

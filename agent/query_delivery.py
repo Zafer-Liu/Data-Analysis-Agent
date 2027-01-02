@@ -109,12 +109,14 @@ def _output_uri(workspace_id, ident, name):
 class QueryDelivery:
     """One user's explicit CSV/JSON/XLSX exports. Receipts never come from model arguments."""
 
-    def __init__(self, names, session_id, workspace_id):
+    def __init__(self, names, session_id, workspace_id, *, local_execution_allowed=None):
         from .tools.query_export import QueryResults
         from .tools.workspace import WorkspaceToolService
 
         self.names = names
-        self.files = WorkspaceToolService(session_id, workspace_id=workspace_id)
+        self.files = WorkspaceToolService(
+            session_id, workspace_id=workspace_id, local_execution_allowed=local_execution_allowed,
+        )
         self.results = QueryResults()
         self.receipts: dict[str, dict] = {}
         self.invalid = set()

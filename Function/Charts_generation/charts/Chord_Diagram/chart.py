@@ -139,7 +139,7 @@ def _safe_json(obj) -> str:
     """JSON 序列化并转义 `</`，防止嵌入 <script> 时 `</script>` 破壳注入。
     节点名来自 SQL 列名/数据值，用户/LLM 可控，含 `</script>` 即可提前闭合脚本块。
     """
-    return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/")
+    return json.dumps(obj, ensure_ascii=False).replace("<", r"\u003c")
 
 
 def _build_chord_html(matrix: pd.DataFrame, title: str, highlight_node: Optional[str] = None, highlight_color: str = "#003D7A", palette: list = None) -> str:

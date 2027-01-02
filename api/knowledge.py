@@ -2,6 +2,7 @@
 """Blueprint: business knowledge base — parse, preview, confirm, CRUD, toggle."""
 import logging
 import uuid
+import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -416,6 +417,35 @@ def _confirm_ontology(body: dict, source_path: Path):
 
 # ── File parse → preview ──────────────────────────────────────────────────────
 
+def _validate_source_upload(file, ext: str) -> None:
+    """Check the original multipart stream before publishing any knowledge file."""
+    from .datasource import _EXECUTABLE_SIGNATURES
+
+    stream = file.stream
+    try:
+        head = stream.read(16)
+        if not head or head.startswith(_EXECUTABLE_SIGNATURES) or head[8:12] == b"DUCK":
+            raise ValueError("不支持的知识文件内容")
+        if ext in _YAML_EXTS:
+            if b"\x00" in head:
+                raise ValueError("本体文件必须是 UTF-8 文本")
+        elif ext == ".xls":
+            if not head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+                raise ValueError("无效的 XLS 文件")
+        else:
+            # A ZIP signature alone is insufficient: require the matching OOXML part.
+            if not head.startswith(b"PK\x03\x04"):
+                raise ValueError("无效的 Office 文件")
+            part = "word/document.xml" if ext == ".docx" else "xl/workbook.xml"
+            with zipfile.ZipFile(stream) as archive:
+                archive.getinfo("[Content_Types].xml")
+                archive.getinfo(part)
+    except (zipfile.BadZipFile, KeyError, OSError) as exc:
+        raise ValueError("Office 文件格式与扩展名不符") from exc
+    finally:
+        stream.seek(0)
+
+
 @bp.post("/api/knowledge/parse")
 def parse_file():
     """Upload docx/xlsx, keep the file in uploads/knowledge/, return preview."""
@@ -427,6 +457,10 @@ def parse_file():
 
     f = request.files["file"]
     sid = request.form.get("session_id", "")
+    if sid:
+        from .state import check_session_ownership
+        if not check_session_ownership(sid)[0]:
+            return jsonify({"error": "无权访问此会话", "code": "forbidden"}), 403
     provider = request.form.get("provider", "")
     original_name = f.filename or "upload"
     ext = Path(original_name).suffix.lower()
@@ -439,11 +473,14 @@ def parse_file():
                         for c in Path(original_name).stem)[:60]
     filename = f"{uuid.uuid4().hex[:8]}_{safe_stem}{ext}"
     save_path = scope_dir / filename
-    if ext in _YAML_EXTS:
-        return _parse_ontology_upload(f, save_path, filename)
-    f.save(str(save_path))
-
     try:
+        _validate_source_upload(f, ext)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    try:
+        if ext in _YAML_EXTS:
+            return _parse_ontology_upload(f, save_path, filename)
+        f.save(str(save_path))
         selected_provider = (
             provider
             or getattr(session_manager.get_or_create(sid), "model_provider", "")
@@ -466,6 +503,7 @@ def parse_file():
         result["filename"] = filename          # let frontend reference the file
         return jsonify(result)
     except Exception as e:
+        save_path.unlink(missing_ok=True)
         log.exception("Knowledge parse failed")
         msg = str(e)
         if "JSONDecodeError" in type(e).__name__ or (msg.startswith(('"', "'")) and len(msg) < 80):
@@ -591,6 +629,7 @@ def restore_source_file():
     target = _kb_dir() / filename
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
+        _validate_source_upload(f, ext)
         if ext in _YAML_EXTS:
             from Function.Knowledge.ontology_parser import parse_ontology
             raw = f.stream.read(_ONTOLOGY_MAX_BYTES + 1)

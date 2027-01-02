@@ -794,29 +794,6 @@ export function mountChatUi() {
     return null;
   }
 
-  function _syncChartFrameHeight(iframe) {
-    try {
-      const doc = iframe.contentDocument;
-      if (!doc?.body) return;
-
-      const plotly = iframe.contentWindow?.Plotly;
-      doc.querySelectorAll(".plotly-graph-div").forEach(plot => {
-        if (plot.getBoundingClientRect().height < 240) {
-          plot.style.minHeight = "360px";
-        }
-        if (plotly?.Plots?.resize && plot.classList.contains("js-plotly-plot")) {
-          plotly.Plots.resize(plot);
-        }
-      });
-
-      const contentHeight = Math.max(
-        doc.body.scrollHeight,
-        doc.documentElement?.scrollHeight || 0,
-      );
-      iframe.style.height = Math.max(420, contentHeight + 20) + "px";
-    } catch (_) {}
-  }
-
   function _mountChartIframe(iframe) {
     if (!iframe) return;
     if (chartObserver) {
@@ -840,19 +817,14 @@ export function mountChatUi() {
         class: "chart-expand-btn",
         type: "button",
         title: "在新标签页打开",
-        onClick: () => window.open(`/api/chart/${item.chartId}`, "_blank"),
+        onClick: () => window.open(`/api/chart/${encodeURIComponent(item.chartId)}`, "_blank", "noopener,noreferrer"),
       }, "⛶"),
       h("iframe", {
-        "data-src": `/api/chart/${item.chartId}`,
-        sandbox: "allow-scripts allow-same-origin",
+        "data-src": `/api/chart/${encodeURIComponent(item.chartId)}`,
+        sandbox: "allow-scripts",
         referrerpolicy: "no-referrer",
         title: item.title || item.chartType || "分析图表",
         onVnodeMounted: vnode => _mountChartIframe(vnode.el),
-        onLoad: e => {
-          const iframe = e.currentTarget;
-          requestAnimationFrame(() => _syncChartFrameHeight(iframe));
-          setTimeout(() => _syncChartFrameHeight(iframe), 250);
-        },
       }),
     );
     return h("div", {

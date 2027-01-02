@@ -371,9 +371,12 @@ def create_app() -> Flask:
         is_chart = request.path.startswith("/api/chart/")
         is_drawio = request.path.startswith("/static/drawio/")
         if is_chart:
+            # Enforce isolation even for legacy HTML, direct navigation and old clients.
+            response.headers["Cache-Control"] = "private, no-store"
             response.headers["Content-Security-Policy"] = (
+                "sandbox allow-scripts; "
                 "default-src 'none'; "
-                "script-src 'self' 'unsafe-inline'; "
+                "script-src 'unsafe-inline'; "
                 "style-src 'self' 'unsafe-inline'; "
                 "img-src 'self' data: blob:; "
                 "font-src 'self' data:; "

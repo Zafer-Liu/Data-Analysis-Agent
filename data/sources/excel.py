@@ -91,7 +91,7 @@ def parse_excel_job(ctx, file_path: str, db_path: str, filename: str) -> dict:
         temporary = target.with_name(target.name + '.staging.duckdb')
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            with WorkspaceDBOwner(temporary) as owner:
+            with WorkspaceDBOwner(temporary, trusted_snapshot_dirs=(source.handle.root,)) as owner:
                 def install(conn):
                     for table in source.list_tables():
                         conn.execute(f'CREATE VIEW {quote_identifier(table)} AS SELECT * FROM {snapshot_scan_sql(source.handle, table)}')

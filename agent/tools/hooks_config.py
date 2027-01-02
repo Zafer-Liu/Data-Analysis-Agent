@@ -54,7 +54,7 @@ def configure_hooks_from_agent(
     requested_enable = bool(settings.get("allow_command_hooks", False)) or bool(confirm_command_hooks)
     if not existing_allow_command and (requested_enable or has_command_action):
         raise ValueError(
-            "对话工具不能自动启用命令钩子（allow_command_hooks），请先在本机「设置 → Hooks」界面手动开启后再配置。"
+            "对话工具不能自动启用命令钩子（allow_command_hooks），需先在浏览器外设置 BAA_ALLOW_COMMAND_HOOKS=1，重启服务并在本机「设置 → Hooks」手动开启。"
         )
     if has_command_action:
         if not confirm_command_hooks:

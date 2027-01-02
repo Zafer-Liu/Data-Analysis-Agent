@@ -29,6 +29,7 @@ _PROJECT_ROOT = Path(__file__).parent.parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from html import escape as _escape_html
 from charts.base import ChartResult
 from charts.color_schemes import get_color_scheme
 
@@ -118,9 +119,9 @@ def _detect_wide_format(df: pd.DataFrame):
 
 def _build_html(title: str, chart_name: str, library: str, data_fmt: str, desc: str, embed: str) -> str:
     return f"""<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><title>{title}</title></head>
+<html lang="zh-CN"><head><meta charset="UTF-8"><title>{_escape_html(str(title))}</title></head>
 <body>
-<h1>{title}</h1><div>{chart_name} | {library}</div>
+<h1>{_escape_html(str(title))}</h1><div>{chart_name} | {library}</div>
 {embed}
 <div><strong>数据格式：</strong>{data_fmt}<br><strong>说明：</strong>{desc}</div>
 </body></html>"""
